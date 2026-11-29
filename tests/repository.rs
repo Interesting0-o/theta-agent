@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
-use edgequake_llm::ChatMessage;
 use theta::domain::agent::state::{AgentState, AgentStateError, AgentStateRepository};
 use theta::domain::id::AgentStateId;
+use theta::domain::llm::{ContextItem, UserMessage};
 use theta::infrastructure::in_memory_repo::InMemoryRepository;
 
 fn state(state_id: AgentStateId) -> Arc<AgentState> {
@@ -18,7 +18,7 @@ async fn create_and_get_roundtrip() {
 
     let loaded = repo.get(state_id).await.unwrap().expect("state exists");
     assert_eq!(loaded.state_id, state_id);
-    assert!(loaded.messages.is_empty());
+    assert!(loaded.context.is_empty());
     assert_eq!(repo.len(), 1);
 }
 
@@ -45,11 +45,13 @@ async fn update_replaces_existing_state() {
     repo.create(state(state_id)).await.unwrap();
 
     let mut updated = AgentState::new(state_id);
-    updated.messages.push(ChatMessage::user("hello"));
+    updated
+        .context
+        .push(ContextItem::UserMessage(UserMessage::text("hello")));
     repo.update(Arc::new(updated)).await.unwrap();
 
     let loaded = repo.get(state_id).await.unwrap().unwrap();
-    assert_eq!(loaded.messages.len(), 1);
+    assert_eq!(loaded.context.len(), 1);
 }
 
 #[tokio::test]

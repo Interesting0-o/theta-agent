@@ -1,8 +1,18 @@
-use edgequake_llm::ChatMessage;
 use theta::core::dispatcher::Dispatcher;
 use theta::domain::agent::state::AgentState;
 use theta::domain::id::AgentStateId;
+use theta::domain::llm::{ContentBlock, ContextItem, UserMessage};
 use theta::service::mailbox::{AgentMailbox, StateTransition};
+
+fn user_text(item: &ContextItem) -> &str {
+    let ContextItem::UserMessage(message) = item else {
+        panic!("expected user message");
+    };
+    match message.parts.as_slice() {
+        [ContentBlock::Text { text, .. }] => text,
+        _ => panic!("expected one text part"),
+    }
+}
 
 #[tokio::test]
 async fn concurrent_operations_on_same_state_are_serialized() {
@@ -14,14 +24,18 @@ async fn concurrent_operations_on_same_state_are_serialized() {
         let mut state = current
             .cloned()
             .unwrap_or_else(|| AgentState::new(state_id));
-        state.messages.push(ChatMessage::user("first"));
+        state
+            .context
+            .push(ContextItem::UserMessage(UserMessage::text("first")));
         Ok(StateTransition::new(state))
     });
     let second = mailbox.execute(state_id, move |current| {
         let mut state = current
             .cloned()
             .unwrap_or_else(|| AgentState::new(state_id));
-        state.messages.push(ChatMessage::user("second"));
+        state
+            .context
+            .push(ContextItem::UserMessage(UserMessage::text("second")));
         Ok(StateTransition::new(state))
     });
 
@@ -30,11 +44,19 @@ async fn concurrent_operations_on_same_state_are_serialized() {
     second.unwrap();
 
     let state = mailbox.state(state_id).await.unwrap().expect("state saved");
-    assert_eq!(state.messages.len(), 2);
+    assert_eq!(state.context.len(), 2);
     let contents: Vec<&str> = state
-        .messages
+        .context
         .iter()
-        .map(|message| message.content.as_str())
+        .map(|item| {
+            let ContextItem::UserMessage(message) = item else {
+                panic!("expected user message");
+            };
+            match message.parts.as_slice() {
+                [ContentBlock::Text { text, .. }] => text.as_str(),
+                _ => panic!("expected one text part"),
+            }
+        })
         .collect();
     assert!(contents.contains(&"first"));
     assert!(contents.contains(&"second"));
@@ -51,14 +73,18 @@ async fn different_states_use_independent_mailboxes() {
         let mut state = current
             .cloned()
             .unwrap_or_else(|| AgentState::new(first_state));
-        state.messages.push(ChatMessage::user("first"));
+        state
+            .context
+            .push(ContextItem::UserMessage(UserMessage::text("first")));
         Ok(StateTransition::new(state))
     });
     let second = mailbox.execute(second_state, move |current| {
         let mut state = current
             .cloned()
             .unwrap_or_else(|| AgentState::new(second_state));
-        state.messages.push(ChatMessage::user("second"));
+        state
+            .context
+            .push(ContextItem::UserMessage(UserMessage::text("second")));
         Ok(StateTransition::new(state))
     });
 
@@ -76,10 +102,10 @@ async fn different_states_use_independent_mailboxes() {
         .await
         .unwrap()
         .expect("second state saved");
-    assert_eq!(first.messages.len(), 1);
-    assert_eq!(first.messages[0].content, "first");
-    assert_eq!(second.messages.len(), 1);
-    assert_eq!(second.messages[0].content, "second");
+    assert_eq!(first.context.len(), 1);
+    assert_eq!(user_text(&first.context[0]), "first");
+    assert_eq!(second.context.len(), 1);
+    assert_eq!(user_text(&second.context[0]), "second");
 }
 
 #[tokio::test]
@@ -96,5 +122,5 @@ async fn failed_operation_does_not_commit_state() {
     assert!(result.is_err());
 
     let state = mailbox.state(state_id).await.unwrap().expect("state saved");
-    assert!(state.messages.is_empty());
+    assert!(state.context.is_empty());
 }

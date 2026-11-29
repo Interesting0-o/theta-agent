@@ -2,27 +2,47 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use edgequake_llm::{ChatRole, FunctionCall, ToolCall};
+use serde_json::json;
 use theta::core::dispatcher::{Dispatcher, EventPublisher};
 use theta::domain::agent::events::{
-    LLMCompleted, LLMRequest, TokenUsage, ToolCallRequest, ToolCallResponse, UserInput,
+    ContextEvent, LLMCompleted, LLMRequest, ToolCallRequest, UserInput,
 };
 use theta::domain::consumer::Consumer;
 use theta::domain::event::{BoxError, EventEnvelope, EventScope};
 use theta::domain::id::{AgentStateId, RunId};
+use theta::domain::llm::{
+    AssistantMessage, Candidate, ContentBlock, ContextItem, FinishReason, ModelResponse, ToolCall,
+    Usage,
+};
 use theta::nodes::agent_actor::AgentActor;
 use theta::nodes::tool_node::ToolNode;
 use theta::service::mailbox::AgentMailbox;
 
 fn sample_tool_call(id: &str) -> ToolCall {
-    ToolCall {
-        id: id.to_string(),
-        call_type: "function".to_string(),
-        function: FunctionCall {
-            name: "echo".to_string(),
-            arguments: "{}".to_string(),
-        },
-        thought_signature: None,
+    ToolCall::new(id, "echo", json!({})).with_raw_arguments("{}")
+}
+
+fn response(items: Vec<ContextItem>, finish_reason: FinishReason) -> ModelResponse {
+    ModelResponse {
+        provider_response_id: Some("resp_test".to_string()),
+        candidates: vec![Candidate {
+            items,
+            finish_reason,
+            raw_finish_reason: None,
+        }],
+        usage: Usage::default(),
+        replay_state: Vec::new(),
+        raw: None,
+    }
+}
+
+fn user_text(item: &ContextItem) -> &str {
+    let ContextItem::UserMessage(message) = item else {
+        panic!("expected user message");
+    };
+    match message.parts.as_slice() {
+        [ContentBlock::Text { text, .. }] => text,
+        _ => panic!("expected one text part"),
     }
 }
 
@@ -39,24 +59,22 @@ impl Consumer<LLMRequest> for ScriptedLlm {
         envelope: &EventEnvelope,
     ) -> Result<(), BoxError> {
         let turn = self.calls.fetch_add(1, Ordering::SeqCst);
-        let completed = if turn == 0 {
-            LLMCompleted {
-                content: String::new(),
-                tool_calls: vec![sample_tool_call("call_1")],
-                finish_reason: Some("tool_calls".to_string()),
-                model: "test".to_string(),
-                usage: TokenUsage::default(),
-            }
+        let response = if turn == 0 {
+            response(
+                vec![ContextItem::ToolCall(sample_tool_call("call_1"))],
+                FinishReason::ToolCalls,
+            )
         } else {
-            LLMCompleted {
-                content: "done".to_string(),
-                tool_calls: Vec::new(),
-                finish_reason: Some("stop".to_string()),
-                model: "test".to_string(),
-                usage: TokenUsage::default(),
-            }
+            response(
+                vec![ContextItem::AssistantMessage(AssistantMessage::text(
+                    "done",
+                ))],
+                FinishReason::Stop,
+            )
         };
-        self.publisher.publish(envelope.reply(completed)).await?;
+        self.publisher
+            .publish(envelope.reply(ContextEvent::LLMCompleted(LLMCompleted { response })))
+            .await?;
         Ok(())
     }
 }
@@ -70,9 +88,10 @@ struct ToolRequestRecorder {
 impl Consumer<ToolCallRequest> for ToolRequestRecorder {
     async fn consume(
         &self,
-        _event: Arc<ToolCallRequest>,
+        event: Arc<ToolCallRequest>,
         envelope: &EventEnvelope,
     ) -> Result<(), BoxError> {
+        assert_eq!(event.calls.len(), 1);
         self.seen.lock().unwrap().push(envelope.clone());
         Ok(())
     }
@@ -102,14 +121,14 @@ async fn user_input_updates_state_and_publishes_llm_request() {
     let recorder = Arc::new(RequestRecorder::default());
 
     dispatcher.subscribe::<LLMRequest, _>(Arc::clone(&recorder));
-    dispatcher.subscribe::<UserInput, _>(AgentActor::new(mailbox.clone()));
+    dispatcher.subscribe::<ContextEvent, _>(AgentActor::new(mailbox.clone()));
 
     let scope = EventScope::new(AgentStateId::new(), RunId::new());
     let input = EventEnvelope::new(
         scope,
-        UserInput {
+        ContextEvent::UserInput(UserInput {
             input: "hello".to_string(),
-        },
+        }),
     );
     let input_id = input.event_id;
 
@@ -121,7 +140,8 @@ async fn user_input_updates_state_and_publishes_llm_request() {
         .await
         .unwrap()
         .expect("state saved");
-    assert_eq!(state.messages.len(), 1);
+    assert_eq!(state.context.len(), 1);
+    assert_eq!(user_text(&state.context[0]), "hello");
 
     let seen = recorder.seen.lock().unwrap();
     assert_eq!(seen.len(), 1);
@@ -137,16 +157,16 @@ async fn second_input_appends_to_existing_state() {
     let recorder = Arc::new(RequestRecorder::default());
 
     dispatcher.subscribe::<LLMRequest, _>(Arc::clone(&recorder));
-    dispatcher.subscribe::<UserInput, _>(AgentActor::new(mailbox.clone()));
+    dispatcher.subscribe::<ContextEvent, _>(AgentActor::new(mailbox.clone()));
 
     let scope = EventScope::new(AgentStateId::new(), RunId::new());
     for input in ["first", "second"] {
         dispatcher
             .publish(EventEnvelope::new(
                 scope,
-                UserInput {
+                ContextEvent::UserInput(UserInput {
                     input: input.to_string(),
-                },
+                }),
             ))
             .await
             .unwrap();
@@ -158,12 +178,14 @@ async fn second_input_appends_to_existing_state() {
         .await
         .unwrap()
         .expect("state saved");
-    assert_eq!(state.messages.len(), 2);
+    assert_eq!(state.context.len(), 2);
+    assert_eq!(user_text(&state.context[0]), "first");
+    assert_eq!(user_text(&state.context[1]), "second");
     assert_eq!(recorder.seen.lock().unwrap().len(), 2);
 }
 
 #[tokio::test]
-async fn llm_completed_with_tool_calls_persists_assistant_then_publishes_request() {
+async fn llm_completed_with_tool_calls_persists_item_then_publishes_request() {
     let dispatcher = Dispatcher::new();
     let mailbox = AgentMailbox::in_memory(dispatcher.publisher());
     let recorder = Arc::new(ToolRequestRecorder::default());
@@ -172,18 +194,17 @@ async fn llm_completed_with_tool_calls_persists_assistant_then_publishes_request
     mailbox.create_state(scope.state_id).await.unwrap();
 
     dispatcher.subscribe::<ToolCallRequest, _>(Arc::clone(&recorder));
-    dispatcher.subscribe::<LLMCompleted, _>(AgentActor::new(mailbox.clone()));
+    dispatcher.subscribe::<ContextEvent, _>(AgentActor::new(mailbox.clone()));
 
     dispatcher
         .publish(EventEnvelope::new(
             scope,
-            LLMCompleted {
-                content: String::new(),
-                tool_calls: vec![sample_tool_call("call_1")],
-                finish_reason: Some("tool_calls".to_string()),
-                model: "test".to_string(),
-                usage: TokenUsage::default(),
-            },
+            ContextEvent::LLMCompleted(LLMCompleted {
+                response: response(
+                    vec![ContextItem::ToolCall(sample_tool_call("call_1"))],
+                    FinishReason::ToolCalls,
+                ),
+            }),
         ))
         .await
         .unwrap();
@@ -194,12 +215,11 @@ async fn llm_completed_with_tool_calls_persists_assistant_then_publishes_request
         .await
         .unwrap()
         .expect("state saved");
-    assert_eq!(state.messages.len(), 1);
-    let tool_calls = state.messages[0]
-        .tool_calls
-        .as_ref()
-        .expect("assistant tool calls persisted");
-    assert_eq!(tool_calls[0].id, "call_1");
+    assert_eq!(state.context.len(), 1);
+    let call = state.context[0]
+        .as_tool_call()
+        .expect("tool call persisted");
+    assert_eq!(call.call_id.as_str(), "call_1");
 
     let seen = recorder.seen.lock().unwrap();
     assert_eq!(seen.len(), 1);
@@ -217,18 +237,16 @@ async fn tool_call_loop_appends_results_before_next_llm_request() {
         calls: AtomicUsize::new(0),
     });
 
-    dispatcher.subscribe::<UserInput, _>(Arc::clone(&actor));
-    dispatcher.subscribe::<LLMCompleted, _>(Arc::clone(&actor));
-    dispatcher.subscribe::<ToolCallResponse, _>(Arc::clone(&actor));
+    dispatcher.subscribe::<ContextEvent, _>(Arc::clone(&actor));
     dispatcher.subscribe::<LLMRequest, _>(Arc::clone(&llm));
     dispatcher.subscribe::<ToolCallRequest, _>(ToolNode::new(dispatcher.publisher()));
 
     dispatcher
         .publish(EventEnvelope::new(
             scope,
-            UserInput {
+            ContextEvent::UserInput(UserInput {
                 input: "hi".to_string(),
-            },
+            }),
         ))
         .await
         .unwrap();
@@ -241,26 +259,16 @@ async fn tool_call_loop_appends_results_before_next_llm_request() {
         .await
         .unwrap()
         .expect("state saved");
-    let roles: Vec<ChatRole> = state.messages.iter().map(|message| message.role).collect();
-    assert_eq!(
-        roles,
-        vec![
-            ChatRole::User,
-            ChatRole::Assistant,
-            ChatRole::Tool,
-            ChatRole::Assistant,
-        ]
-    );
-    assert_eq!(
-        state.messages[1].tool_calls.as_ref().expect("tool calls")[0].id,
-        "call_1"
-    );
-    assert_eq!(
-        state.messages[2].tool_call_id.as_deref(),
-        Some("call_1"),
-        "tool result must follow the assistant tool call"
-    );
-    assert_eq!(state.messages[3].content, "done");
+    assert_eq!(state.context.len(), 4);
+    assert!(matches!(state.context[0], ContextItem::UserMessage(_)));
+    let call = state.context[1].as_tool_call().expect("tool call item");
+    assert_eq!(call.call_id.as_str(), "call_1");
+    let result = state.context[2].as_tool_result().expect("tool result item");
+    assert_eq!(result.call_id.as_str(), "call_1");
+    let ContextItem::AssistantMessage(message) = &state.context[3] else {
+        panic!("expected assistant message");
+    };
+    assert_eq!(message.parts, vec![ContentBlock::text("done")]);
 }
 
 #[tokio::test]
@@ -270,26 +278,26 @@ async fn concurrent_agent_events_are_serialized_by_mailbox() {
     let scope = EventScope::new(AgentStateId::new(), RunId::new());
     let actor = Arc::new(AgentActor::new(mailbox.clone()));
 
-    dispatcher.subscribe::<UserInput, _>(Arc::clone(&actor));
-    dispatcher.subscribe::<LLMCompleted, _>(Arc::clone(&actor));
+    dispatcher.subscribe::<ContextEvent, _>(Arc::clone(&actor));
 
     mailbox.create_state(scope.state_id).await.unwrap();
 
     let input = EventEnvelope::new(
         scope,
-        UserInput {
+        ContextEvent::UserInput(UserInput {
             input: "hello".to_string(),
-        },
+        }),
     );
     let completed = EventEnvelope::new(
         scope,
-        LLMCompleted {
-            content: "reply".to_string(),
-            tool_calls: Vec::new(),
-            finish_reason: Some("stop".to_string()),
-            model: "test".to_string(),
-            usage: TokenUsage::default(),
-        },
+        ContextEvent::LLMCompleted(LLMCompleted {
+            response: response(
+                vec![ContextItem::AssistantMessage(AssistantMessage::text(
+                    "reply",
+                ))],
+                FinishReason::Stop,
+            ),
+        }),
     );
 
     let (input, completed) = tokio::join!(dispatcher.publish(input), dispatcher.publish(completed));
@@ -302,17 +310,17 @@ async fn concurrent_agent_events_are_serialized_by_mailbox() {
         .await
         .unwrap()
         .expect("state saved");
-    assert_eq!(state.messages.len(), 2);
+    assert_eq!(state.context.len(), 2);
     assert!(
         state
-            .messages
+            .context
             .iter()
-            .any(|message| message.role == ChatRole::User)
+            .any(|item| matches!(item, ContextItem::UserMessage(_)))
     );
     assert!(
         state
-            .messages
+            .context
             .iter()
-            .any(|message| message.role == ChatRole::Assistant)
+            .any(|item| matches!(item, ContextItem::AssistantMessage(_)))
     );
 }
