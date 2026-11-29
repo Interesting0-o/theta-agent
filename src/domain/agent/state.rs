@@ -2,19 +2,20 @@
 
 use std::sync::Arc;
 
-use async_trait::async_trait;
-use edgequake_llm::ChatMessage;
-
 use crate::domain::event::BoxError;
 use crate::domain::id::AgentStateId;
+use crate::domain::llm::ContextItem;
+use async_trait::async_trait;
 
 /// 一份 agent 会话状态。
 #[derive(Debug, Clone)]
 pub struct AgentState {
     /// 会话标识，必须与事件信封中的 `state_id` 保持一致。
     pub state_id: AgentStateId,
-    /// 对话历史。
-    pub messages: Vec<ChatMessage>,
+    /// 有序的上下文 Item。
+    pub context: Vec<ContextItem>,
+    /// 待处理的输入请求批
+    pub inputs_batch: Option<String>,
 }
 
 impl AgentState {
@@ -22,7 +23,8 @@ impl AgentState {
     pub fn new(state_id: AgentStateId) -> Self {
         Self {
             state_id,
-            messages: Vec::new(),
+            context: Vec::new(),
+            inputs_batch: None,
         }
     }
 }

@@ -1,13 +1,12 @@
 use std::sync::Arc;
 
-use edgequake_llm::ChatMessage;
-
 use crate::domain::agent::events::{
-    LLMCompleted, LLMRequest, ToolCallRequest, ToolCallResponse, UserInput,
+    ContextEvent, LLMCompleted, LLMRequest, ToolCallRequest, ToolCallResponse, UserInput,
 };
 use crate::domain::agent::state::AgentState;
 use crate::domain::consumer::Consumer;
 use crate::domain::event::{BoxError, EventEnvelope};
+use crate::domain::llm::{ContextItem, LlmError, ModelRequest, ToolCall, UserMessage};
 use crate::service::mailbox::{AgentMailbox, AgentMailboxError, StateTransition};
 
 /// Agent 状态机与上下文组装点。
@@ -26,19 +25,16 @@ impl AgentActor {
 
     /// 组装本次发给模型的上下文。
     ///
-    /// 当前直接使用完整消息历史；后续的 token 裁剪、摘要和检索注入都在这里接入。
+    /// 当前直接使用完整上下文；后续的 token 裁剪、摘要和检索注入都在这里接入。
     fn build_llm_request(state: &AgentState) -> LLMRequest {
         LLMRequest {
-            messages: state.messages.clone(),
+            request: ModelRequest::new(state.context.clone()),
         }
     }
-}
 
-#[async_trait::async_trait]
-impl Consumer<UserInput> for AgentActor {
-    async fn consume(
+    async fn handle_user_input(
         &self,
-        event: Arc<UserInput>,
+        event: UserInput,
         envelope: &EventEnvelope,
     ) -> Result<(), BoxError> {
         let state_id = envelope.scope.state_id;
@@ -48,20 +44,21 @@ impl Consumer<UserInput> for AgentActor {
                 let mut state = current
                     .cloned()
                     .unwrap_or_else(|| AgentState::new(state_id));
-                state.messages.push(ChatMessage::user(event.input.clone()));
+                state
+                    .context
+                    .push(ContextItem::UserMessage(UserMessage::text(
+                        event.input.clone(),
+                    )));
 
                 let request = envelope.reply(Self::build_llm_request(&state));
                 Ok(StateTransition::new(state).with_effect(request))
             })
             .await
     }
-}
 
-#[async_trait::async_trait]
-impl Consumer<LLMCompleted> for AgentActor {
-    async fn consume(
+    async fn handle_llm_completed(
         &self,
-        event: Arc<LLMCompleted>,
+        event: LLMCompleted,
         envelope: &EventEnvelope,
     ) -> Result<(), BoxError> {
         let state_id = envelope.scope.state_id;
@@ -73,34 +70,32 @@ impl Consumer<LLMCompleted> for AgentActor {
                 };
 
                 let mut state = current.clone();
-                let tool_calls = event.tool_calls.clone();
-                if tool_calls.is_empty() {
-                    state
-                        .messages
-                        .push(ChatMessage::assistant(event.content.clone()));
-                } else {
-                    state.messages.push(ChatMessage::assistant_with_tools(
-                        event.content.clone(),
-                        tool_calls.clone(),
-                    ));
-                }
+                let candidate = event.response.candidates.first().ok_or_else(|| {
+                    LlmError::Provider("llm response has no candidate".to_string())
+                })?;
+                let items = candidate.items.clone();
+                state.context.extend(items.iter().cloned());
+
+                let calls: Vec<ToolCall> = items
+                    .into_iter()
+                    .filter_map(|item| match item {
+                        ContextItem::ToolCall(call) => Some(call),
+                        _ => None,
+                    })
+                    .collect();
 
                 let mut transition = StateTransition::new(state);
-                if !tool_calls.is_empty() {
-                    transition =
-                        transition.with_effect(envelope.reply(ToolCallRequest { tool_calls }));
+                if !calls.is_empty() {
+                    transition = transition.with_effect(envelope.reply(ToolCallRequest { calls }));
                 }
                 Ok(transition)
             })
             .await
     }
-}
 
-#[async_trait::async_trait]
-impl Consumer<ToolCallResponse> for AgentActor {
-    async fn consume(
+    async fn handle_tool_call_response(
         &self,
-        event: Arc<ToolCallResponse>,
+        event: ToolCallResponse,
         envelope: &EventEnvelope,
     ) -> Result<(), BoxError> {
         let state_id = envelope.scope.state_id;
@@ -112,11 +107,33 @@ impl Consumer<ToolCallResponse> for AgentActor {
                 };
 
                 let mut state = current.clone();
-                state.messages.extend(event.tool_res.iter().cloned());
+                state
+                    .context
+                    .extend(event.results.iter().cloned().map(ContextItem::ToolResult));
 
                 let request = envelope.reply(Self::build_llm_request(&state));
                 Ok(StateTransition::new(state).with_effect(request))
             })
             .await
+    }
+}
+
+#[async_trait::async_trait]
+impl Consumer<ContextEvent> for AgentActor {
+    async fn consume(
+        &self,
+        event: Arc<ContextEvent>,
+        envelope: &EventEnvelope,
+    ) -> Result<(), BoxError> {
+        match event.as_ref() {
+            ContextEvent::UserInput(event) => self.handle_user_input(event.clone(), envelope).await,
+            ContextEvent::LLMCompleted(event) => {
+                self.handle_llm_completed(event.clone(), envelope).await
+            }
+            ContextEvent::ToolCallResponse(event) => {
+                self.handle_tool_call_response(event.clone(), envelope)
+                    .await
+            }
+        }
     }
 }

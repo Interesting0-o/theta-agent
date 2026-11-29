@@ -1,12 +1,10 @@
 use std::sync::Arc;
 
-use edgequake_llm::ChatMessage;
-
 use crate::core::dispatcher::EventPublisher;
-use crate::domain::agent::events::{ToolCallRequest, ToolCallResponse};
+use crate::domain::agent::events::{ContextEvent, ToolCallRequest, ToolCallResponse};
 use crate::domain::consumer::Consumer;
 use crate::domain::event::{BoxError, EventEnvelope};
-use crate::domain::id::ToolCallId;
+use crate::domain::llm::ToolResult;
 
 /// 消费 LLM 的工具调用，执行后发布汇总结果。
 pub struct ToolNode {
@@ -27,18 +25,13 @@ impl Consumer<ToolCallRequest> for ToolNode {
         event: Arc<ToolCallRequest>,
         envelope: &EventEnvelope,
     ) -> Result<(), BoxError> {
-        let tool_res: Vec<ChatMessage> = event
-            .tool_calls
+        let results: Vec<ToolResult> = event
+            .calls
             .iter()
-            .map(|tool_call| {
-                ChatMessage::tool_result(
-                    ToolCallId::new(tool_call.id.clone()),
-                    "tool execution not implemented",
-                )
-            })
+            .map(|call| ToolResult::text(call.call_id.clone(), "tool execution not implemented"))
             .collect();
 
-        let response = envelope.reply(ToolCallResponse { tool_res });
+        let response = envelope.reply(ContextEvent::ToolCallResponse(ToolCallResponse { results }));
         self.event_publisher.publish(response).await?;
         Ok(())
     }

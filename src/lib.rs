@@ -7,7 +7,7 @@
 
 pub use async_trait::async_trait;
 
-mod config;
+pub mod config;
 pub mod core;
 pub mod domain;
 pub mod infrastructure;

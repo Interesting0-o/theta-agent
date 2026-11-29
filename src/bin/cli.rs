@@ -1,13 +1,14 @@
 use std::io::{self, Write};
 use std::sync::Arc;
 
+use theta::config::config;
 use theta::core::dispatcher::Dispatcher;
-use theta::domain::agent::events::{
-    LLMCompleted, LLMRequest, ToolCallRequest, ToolCallResponse, UserInput,
-};
+use theta::domain::agent::events::{ContextEvent, LLMRequest, ToolCallRequest, UserInput};
 use theta::domain::event::{BoxError, EventEnvelope, EventScope};
 use theta::domain::id::{AgentStateId, RunId};
+use theta::domain::llm::LanguageModel;
 use theta::domain::producer::Producer;
+use theta::infrastructure::llm::OpenAiChatModel;
 use theta::nodes::agent_actor::AgentActor;
 use theta::nodes::llm_node::LLMNode;
 use theta::nodes::print_worker::PrintWorker;
@@ -49,7 +50,7 @@ impl Producer for StdinProducer {
 
             return Ok(Some(Arc::new(EventEnvelope::new(
                 self.scope,
-                UserInput { input },
+                ContextEvent::UserInput(UserInput { input }),
             ))));
         }
     }
@@ -60,11 +61,23 @@ async fn main() {
     let dispatcher = Dispatcher::new();
     let mailbox = AgentMailbox::in_memory(dispatcher.publisher());
     let actor = Arc::new(AgentActor::new(mailbox));
-    dispatcher.subscribe::<UserInput, _>(Arc::clone(&actor));
-    dispatcher.subscribe::<LLMCompleted, _>(Arc::clone(&actor));
-    dispatcher.subscribe::<ToolCallResponse, _>(Arc::clone(&actor));
-    dispatcher.subscribe::<LLMRequest, _>(LLMNode::new(dispatcher.publisher()));
-    dispatcher.subscribe::<LLMCompleted, _>(PrintWorker::new());
+    let llm_model: Arc<dyn LanguageModel> = match config().chat_model_provider.as_str() {
+        "" | "openai" | "openai-compatible" | "openai_chat" | "chat_completions" => {
+            Arc::new(OpenAiChatModel::new(
+                config().chat_model_api_key.clone(),
+                &config().chat_model_base_url,
+                &config().chat_model_name,
+            ))
+        }
+        provider => {
+            eprintln!("unsupported chat model provider: {provider}");
+            return;
+        }
+    };
+
+    dispatcher.subscribe::<ContextEvent, _>(Arc::clone(&actor));
+    dispatcher.subscribe::<LLMRequest, _>(LLMNode::with_model(dispatcher.publisher(), llm_model));
+    dispatcher.subscribe::<ContextEvent, _>(PrintWorker::new());
     dispatcher.subscribe::<ToolCallRequest, _>(ToolNode::new(dispatcher.publisher()));
 
     let scope = EventScope::new(AgentStateId::new(), RunId::new());

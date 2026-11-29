@@ -10,19 +10,22 @@
 - **异步事件总线**：按事件 `TypeId` 路由；每个订阅者独立队列，慢消费者只背压自己；支持 `flush`、运行统计和有界死信队列。
 - **状态服务 mailbox**：`AgentMailbox` 封装 `AgentStateRepository`，按 `state_id` 串行执行状态变更，节点不直接操作仓储。
 - **单写者 AgentActor**：负责状态机与上下文组装，通过 mailbox 提交状态变更并驱动下游节点。
-- **无状态 LLMNode**：只消费 `LLMRequest`、调用模型并发布 `LLMCompleted`，不保存会话历史。
-- **可拆分的输出节点**：`PrintWorker` 作为 `LLMCompleted` 的独立消费者负责终端输出。
+- **统一入站事件**：`UserInput`、`LLMCompleted`、`ToolCallResponse` 统一为 `ContextEvent`，AgentActor 只保留一个订阅和一条有序事件流。
+- **无状态 LLMNode**：只消费 `LLMRequest`、调用模型并发布 `ContextEvent::LLMCompleted`，不保存会话历史。
+- **可拆分的输出节点**：`PrintWorker` 消费 `ContextEvent`，负责终端输出。
 
 ## 当前事件流
 
 ```text
 Stdin
-  -> UserInput
+  -> ContextEvent::UserInput
   -> AgentActor          # 通过 mailbox 串行更新 AgentState，组装上下文
   -> LLMRequest
   -> LLMNode             # 调用 OpenAI-compatible provider
-  -> LLMCompleted
+  -> ContextEvent::LLMCompleted
   -> PrintWorker         # 输出到终端
+
+ContextEvent::ToolCallResponse -> AgentActor
 ```
 
 事件总线只传递“发生了什么”；`AgentState` 只由 AgentActor 通过 mailbox 写入。
