@@ -4,7 +4,9 @@
 > 资料核对日期：2026-11-29  
 > 适用结构：Domain → Application Service → Infrastructure → Agent 编排  
 > 说明：文中的“协议事实”来自文内所引资料；“架构推断”“设计建议”和 Rust 类型是为了适配多提供商 Agent 项目而提出的设计，不是任何厂商的强制规范，也不是可直接编译的完整 crate。
-> 实现状态与待办：[LLM 上下文 IR 实现状态与待办](./llm-implementation-status.md)
+> 实现状态与待办：[LLM 层实现状态](./llm-implementation-status.md)
+>
+> **实现更新（2026-11-30）**：协议层和会话模型均已交由 `genai 0.7.6`。AgentState 直接保存 `Vec<ChatMessage>`，事件直接携带 `ChatRequest` / `ChatResponse`；本文的 `ContextItem` IR 设计保留为概念参考。手写 Provider Codec／ContextCompiler／ConversionReport 以及自研 IR 的实施建议已被 [D11](./open-decisions.md#d11-llm-协议层采用-genai--薄隔离)、[D12](./open-decisions.md#d12-会话与事件模型直接采用-genai-抽象) 取代。
 
 ## 1. 结论摘要
 
@@ -18,16 +20,18 @@
 
 核心设计结论：
 
-> 持久化上下文不建议只使用 `Vec<Message>`。推荐使用有序的 `Vec<ContextItem>`，Item 内使用 LangChain 风格的内容块，并允许每个 Item 携带仅供同源适配器读取的回放状态。
+> 历史建议：曾推荐使用有序的 `Vec<ContextItem>`，Item 内使用 LangChain 风格的内容块，并允许每个 Item 携带仅供同源适配器读取的回放状态。当前实现已改为直接使用 genai `ChatMessage[]`，见 [D12](./open-decisions.md#d12-会话与事件模型直接采用-genai-抽象)。
 
 可以概括为：
 
 ```text
-Open Responses 式 Item 上下文
-    + LangChain 式 ContentBlock 业务视图
-    + ProviderState 同源回放数据
-    + Infrastructure 双向 Codec
+genai ChatMessage[]（会话事实来源）
+    + ChatRequest / ChatResponse（事件）
+    + ContextValidator（工具配对）
+    + ChatModel 薄封装（配置与测试 seam）
 ```
+
+> 实际实现不再维护 `ContextItem` 或 `ProviderState`；genai 的 `ReasoningContent`、`ThoughtSignature` 和 `CustomPart` 已经覆盖当前需要的回放和未知内容场景。
 
 ## 2. 范围与术语
 
@@ -110,7 +114,7 @@ choices[].finish_reason
 
 “OpenAI-compatible”只代表基础 HTTP 和常见消息结构兼容，不代表多轮语义完全一致。例如 DeepSeek 当前文档规定：请求携带 `tools` 时，之前轮次的 `reasoning_content` 必须完整回传，否则可能出现 400；不携带 `tools` 时又有不同的上下文处理规则。[^deepseek-reasoning]
 
-因此，通用 OpenAI Chat 适配器之下仍需要 Provider Profile，以承载 DeepSeek 等厂商的扩展语义。
+因此，通用 OpenAI Chat 适配器之下仍需要厂商差异层，以承载 DeepSeek 等厂商的扩展语义；当前实现由 genai 的 adapter/profile 承担这一层。
 
 ### 3.3 Anthropic Messages API
 
@@ -266,7 +270,7 @@ Open Responses 是多提供商互操作规范，采用：
 ```text
 持久化格式：ContextItem[]
        │
-       ├── 同源编码：Provider Codec → 各厂商请求
+       ├── 同源编码：GenaiModel → genai 请求
        │
        └── 业务投影：MessageView／ContentBlock → Service／Agent
 ```
@@ -608,40 +612,31 @@ pub trait LanguageModel: Send + Sync {
 }
 ```
 
-Infrastructure 内部再拆分 Codec 与 Client：
+实际实现（2026-11-30）直接把 genai 类型作为会话和事件模型：
 
-```rust
-pub trait ProviderCodec {
-    type WireRequest;
-    type WireResponse;
-    type WireEvent;
-
-    fn encode_request(
-        &self,
-        request: &ModelRequest,
-    ) -> Result<Self::WireRequest, ConversionError>;
-
-    fn decode_response(
-        &self,
-        response: Self::WireResponse,
-    ) -> Result<ModelResponse, ConversionError>;
-
-    fn decode_event(
-        &self,
-        event: Self::WireEvent,
-        state: &mut StreamAccumulator,
-    ) -> Result<Vec<StreamEvent>, ConversionError>;
-}
+```text
+AgentActor
+  -> AgentState.context: Vec<ChatMessage>
+  -> ChatRequest
+  -> ChatModel（薄封装）
+       - ContextValidator 校验工具配对
+       - GenaiModel 注入 client / provider / endpoint
+  -> genai（厂商协议、认证、端点、流式）
+  -> ChatResponse
 ```
 
-这里刻意将“网络调用”和“协议转换”拆开，便于：
+保留的设计约束：
 
-- 使用 golden fixtures 做无网络测试；
-- 单独升级 SDK 或协议版本；
-- 复用流式聚合逻辑；
-- 在不发起真实请求的情况下验证同源回放。
+- Domain／Application 不依赖具体厂商 wire type；它们只依赖 genai 的中立模型。
+- genai 的 adapter／wire 细节仍然不能泄漏到 Agent 编排。
+- 流式能力应作为独立方法增量加入，当前只有非流式 `complete`。
+- genai 的 serde 结构暂时直接用于持久化；上 SQLite 前需要明确 DTO 或迁移策略。
+
+早期设想的 `ProviderCodec` trait、`ContextItem` IR、共享 `ContextCompiler` 和 `ConversionReport` 都没有实现；工具配对校验保留为 `ContextValidator`。
 
 ## 9. 防腐层映射规则
+
+> 下表描述 theta 仍需理解的语义映射；具体 wire 编码由 genai 的对应 adapter 完成。未显式列出的能力和厂商差异以 genai 支持为准。
 
 | 中间表示 | OpenAI Responses | OpenAI Chat | Anthropic | Gemini |
 |---|---|---|---|---|
@@ -649,7 +644,7 @@ pub trait ProviderCodec {
 | 普通 Message | message Item | message | user／assistant content blocks | user／model Content |
 | `ToolCall` | `function_call` | assistant `tool_calls[]` | assistant `tool_use` | model `functionCall` Part |
 | `ToolResult` | `function_call_output` | `role=tool` | user `tool_result` | tool `functionResponse` Part |
-| `Reasoning` | reasoning Item | Provider Profile 扩展 | `thinking`／`redacted_thinking` | thought Part／`thoughtSignature` |
+| `Reasoning` | reasoning Item | adapter/profile 扩展 | `thinking`／`redacted_thinking` | thought Part／`thoughtSignature` |
 | 不透明状态 | 完整 output Item、response ID | 厂商扩展字段 | signature、原始 block | Part 原始字段及签名 |
 
 ### 9.1 OpenAI Chat
@@ -657,14 +652,14 @@ pub trait ProviderCodec {
 - 相邻的 assistant `ToolCall` Item 折叠到同一个 assistant message 的 `tool_calls[]`。
 - 每个 `ToolResult` 转为独立 `role=tool` 消息。
 - `call_id` 必须保持稳定，不能在 decode／encode 时重新生成。
-- DeepSeek 等扩展语义放入单独 Provider Profile，避免污染通用 OpenAI Codec。
+- DeepSeek 等扩展语义由 genai 的 adapter/profile 处理；theta 只负责把 reasoning Item 放回正确顺序。
 
 ### 9.2 Anthropic／Bedrock
 
 - 相邻的 Reasoning、assistant Message、ToolCall 按原顺序折叠成 assistant content blocks。
 - 同一轮的多个 ToolResult 聚合成一个 user message 中的多个结果块，而不是随意穿插普通 user 文本。
 - `thinking` 与签名按原顺序回放。
-- Anthropic 和 Bedrock 分别实现 Codec，不共享厂商 Wire Type。
+- Anthropic 和 Bedrock 的 wire 差异由 genai 对应 adapter 吸收，theta 不共享或解释厂商类型。
 
 ### 9.3 Gemini
 
@@ -689,86 +684,73 @@ OpenAI 产生的 replay_state
 - 保留用户文本、assistant 最终文本、工具调用和工具结果。
 - 推理摘要是否保留，由明确策略决定。
 - 加密推理、签名、response ID 等状态不跨厂商传递。
-- 产生显式 `ConversionWarning`，不能静默丢弃。
+- 映射损失通过错误或 tracing 警告暴露；结构化 `ConversionReport` 尚未实现，当前依赖测试和日志发现静默降级。
 
 ## 10. DDD 分层落地
 
-推荐目录职责：
+推荐目录职责（当前实现）：
 
 ```text
 domain/
-  model/
-    context_item.rs
-    content_block.rs
-    tool.rs
-    response.rs
-    error.rs
-  ports/
-    language_model.rs        // 如果项目约定契约放 Domain
+  llm.rs                // ChatModel 薄端口
+  agent/
+    state.rs            // AgentState.context: Vec<ChatMessage>
+    events.rs           // ChatRequest / ChatResponse / ToolCall / ToolResponse
+    validator.rs        // 工具配对与未完成事务校验
+  event.rs
+  id.rs
+  consumer.rs
+  producer.rs
 
 application/
   services/
-    agent_runner.rs          // 工具闭环、审批、重试、上下文裁剪
+    agent_runner.rs     // 工具闭环、审批、重试、上下文裁剪
   views/
-    message_view.rs          // LangChain 风格业务视图
+    message_view.rs     // 可选的业务视图
 
 infrastructure/
   llm/
-    common/
-      capability.rs
-      conversion_warning.rs
-      stream_accumulator.rs
-    openai_responses/
-      codec.rs
-      client.rs
-    openai_chat/
-      codec.rs
-      deepseek_profile.rs
-      client.rs
-    anthropic/
-      codec.rs
-      client.rs
-    gemini/
-      codec.rs
-      client.rs
+    genai.rs            // GenaiModel 配置与 genai client
 ```
 
 依赖方向：
 
 ```text
 Agent 编排
-   -> Application Service
-      -> LanguageModel Port + ContextItem
-         -> Infrastructure Adapter
-            -> 各提供商 crate
+   -> AgentActor / LLMNode
+      -> ChatModel（genai ChatRequest / ChatResponse）
+         -> GenaiModel
+            -> genai（厂商 adapter / client）
 ```
 
-提供商 crate 的 Request／Response 类型只能出现在 Infrastructure，不能进入 Domain、Service 或 Agent 编排。
+`ChatMessage` / `ChatRequest` / `ChatResponse` 作为会话和事件模型可以进入 `domain/agent`；genai 的 client、adapter 配置和具体厂商 wire 类型仍然只能出现在 Infrastructure。
 
 ### 10.1 Service 与 Adapter 的职责边界
 
 | 组件 | 应负责 | 不应负责 |
 |---|---|---|
-| Domain Model | 统一语义、ID、状态、不变量 | 厂商 JSON 字段和 SDK 类型 |
+| AgentState / Events | 会话顺序、工具配对、事件因果 | 厂商 JSON 字段和 transport 配置 |
 | Application Service | Agent Loop、工具执行、审批、重试、裁剪 | `tool_use`／`functionCall` 等协议判断 |
-| Provider Codec | 双向转换、同源状态、协议验证 | 业务工具执行和 Agent 策略 |
-| Provider Client | 网络、认证、限流、SDK 调用 | 业务上下文持久化 |
-| Agent 编排 | 任务规划、节点跳转、人工介入 | 直接读取厂商响应 |
+| ChatModel / GenaiModel | 配置注入、模型调用、测试替换 | 业务工具执行和 Agent 策略 |
+| genai | 厂商协议、网络、认证、限流、流式 | 业务上下文持久化 |
+| Agent 编排 | 任务规划、节点跳转、人工介入 | 直接读取厂商 wire 响应 |
 
 ## 11. 必须建立的上下文不变量
 
-1. **ID 稳定**：ToolResult 必须引用原 ToolCall 的 canonical `call_id`。
-2. **无孤儿**：不能有没有 ToolCall 的 ToolResult，也不能在继续普通对话时遗留未处理 ToolCall。
+1. **ID 稳定**：ToolResponse 必须引用原 ToolCall 的 canonical `call_id`。
+2. **无孤儿**：不能有没有 ToolCall 的 ToolResponse，也不能在继续普通对话时遗留未处理 ToolCall。
 3. **顺序稳定**：不能把所有文本提前、所有工具调用后置。
-4. **原子裁剪**：上下文压缩不能从 ToolCall 与 ToolResult 中间截断，也不能只删除关联的推理项。
-5. **不丢未知字段**：无法理解的 Item／Part 转成 `ProviderOpaque` 或 `NonStandard`，不能直接忽略。
-6. **不跨厂商解释 opaque 数据**：签名和加密状态只用于同源回放。
-7. **能力不支持要显式报告**：采用 `Error`、`WarnAndDrop`、`Degrade` 等明确策略，禁止静默丢字段。
+4. **原子裁剪**：上下文压缩不能从 ToolCall 与 ToolResponse 中间截断，也不能只删除关联的推理项。
+5. **不丢未知字段**：无法理解的 Part 由 genai 的 `CustomPart` 保留，不能直接忽略。
+6. **不跨厂商解释 opaque 数据**：签名和加密状态只用于同源回放；genai 的 `ThoughtSignature` / `CustomPart` 不跨厂商投影。
+7. **能力不支持要显式报告**：不支持的能力应返回 `Unsupported` 错误或记录 tracing warning，禁止静默丢字段；结构化降级报告仍待补。
 8. **原始参数与解析参数分离**：流式阶段保存 raw delta，完成后才解析和执行。
-9. **响应与 Item ID 分离**：提供商 Response ID、Item ID、工具 Call ID 不是同一概念。
-10. **状态版本化**：持久化 IR 应带 `schema_version`，ProviderState 应能识别协议版本，便于迁移。
+9. **响应与 Call ID 分离**：提供商 Response ID、工具 Call ID、Part 顺序不是同一概念。
+10. **状态版本化**：持久化 genai `ChatMessage` 时应记录 schema/版本策略，升级 genai 前需要迁移或兼容方案。
 
 ## 12. 能力协商与错误策略
+
+> 以下能力表和 `ConversionWarning` 是早期设计建议。当前实现由 genai 的 adapter 负责厂商能力差异，theta 侧只保留 `LlmError::Unsupported` 和 tracing 警告；结构化能力表与转换报告尚未落地。
 
 建议为每个 Provider Profile 建立能力表：
 
@@ -849,7 +831,7 @@ pub struct ConversionWarning {
 - 上下文裁剪后的第二次请求；
 - 同协议跨模型请求；
 - 跨提供商语义投影；
-- OpenAI-compatible Provider Profile；
+- OpenAI-compatible adapter（Ollama／vLLM 等）；
 - 服务端会话与客户端完整历史两种模式。
 
 ## 14. 推荐实施顺序
@@ -859,7 +841,7 @@ pub struct ConversionWarning {
 - `Message`、`ToolCall`、`ToolResult`、`Reasoning`、`ProviderOpaque`；
 - 非流式和流式统一；
 - `ProviderState`；
-- OpenAI Responses、OpenAI Chat、Anthropic、Gemini 四个 Codec；
+- genai 多厂商适配器（基础版已完成）；
 - 并行工具调用及第二次请求集成测试。
 
 ### 第二阶段：补齐多模态和提供商工具
@@ -867,8 +849,8 @@ pub struct ConversionWarning {
 - 图片、音频、视频、文件；
 - Citation／Annotation；
 - Hosted Tool 与 Client Tool 分离；
-- Provider Profile 和能力协商；
-- 跨提供商切换与 ConversionWarning。
+- genai adapter/profile 升级与真实 provider 验收；
+- 跨提供商切换验收；结构化转换报告待定。
 
 ### 第三阶段：上下文治理
 
@@ -879,6 +861,8 @@ pub struct ConversionWarning {
 - 协议 fixture 定期更新。
 
 ## 15. 事实、推断与待验证项
+
+> 下表是 2026-11-29 的分析；其中 `ContextItem` / `ProviderState` 相关行已被 [D12](./open-decisions.md#d12-会话与事件模型直接采用-genai-抽象) 取代。
 
 | 内容 | 属性 |
 |---|---|
@@ -893,16 +877,14 @@ pub struct ConversionWarning {
 
 ## 16. 最终建议
 
-如果只保留一个决策：
-
-> 以 `ContextItem` 为持久化主线，以 `ContentBlock` 为业务内容模型，以 `ProviderState` 保存同源回放数据；防腐层负责双向编解码，而不是仅提取文本和工具调用。
+当前建议（2026-11-30）：AgentState 直接保存 `Vec<ChatMessage>`，事件直接携带 `ChatRequest` / `ChatResponse`。以下内容是引入 genai 之前的 IR 方案，仅保留为概念参考。
 
 这一结构的核心收益不是“字段看起来统一”，而是：
 
-1. Service 和 Agent 不依赖厂商协议；
+1. Service 和 Agent 不依赖具体厂商 wire type；
 2. 同源多轮请求不会因字段清洗而失效；
-3. 跨提供商切换时，信息损失是显式、可审计的；
-4. 新厂商只需要新增 Codec／Profile，不需要修改 Agent 编排。
+3. 映射损失应尽量显式；结构化的可审计报告尚未实现，当前依赖错误、tracing 和测试；
+4. 新厂商通常由 genai adapter 覆盖，theta 只调整配置或映射，不需要修改 Agent 编排。
 
 ## 参考资料
 

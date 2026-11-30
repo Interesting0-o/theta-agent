@@ -5,7 +5,43 @@
 > 适用范围：多模型提供商、多轮 Agent、客户端工具调用、流式响应、跨模型切换  
 > 配套资料：[LLM 上下文协议调研与 Rust Agent 中间表示设计](./LLM上下文协议与Rust中间表示设计.md)  
 > 本文只讨论设计，不给出具体 Rust 实现代码。
-> 实现状态与待办：[LLM 上下文 IR 实现状态与待办](./llm-implementation-status.md)
+> 实现状态与待办：[LLM 层实现状态](./llm-implementation-status.md)
+>
+> **状态（2026-11-30）：历史设计，已被 genai 方案取代。**  
+> 本文描述的自研协议 Codec、ContextCompiler 和 ConversionReport 没有按原计划落地。当前实现直接使用 `genai 0.7.6` 的 `ChatMessage` / `ChatRequest` / `ChatResponse` 作为会话和事件模型，只保留 `ChatModel` 薄封装与 `ContextValidator`。保留本文用于记录当时的约束与取舍；当前实现请以 [LLM 层实现状态](./llm-implementation-status.md) 和 [D11](./open-decisions.md#d11-llm-协议层采用-genai--薄隔离)、[D12](./open-decisions.md#d12-会话与事件模型直接采用-genai-抽象) 为准。
+
+## 0. 当前实现（2026-11-30）
+
+```text
+AgentActor
+  -> AgentState.context: Vec<genai::chat::ChatMessage>
+  -> ChatRequest
+  -> ChatModel（domain/llm.rs 薄端口）
+       - ContextValidator（domain/agent/validator.rs）
+       - GenaiModel（infrastructure/llm/genai.rs）
+  -> genai（厂商协议、认证、端点、流式）
+  -> ChatResponse
+```
+
+与本文原设计的关系：
+
+| 原设计 | 当前状态 |
+|---|---|
+| Canonical `ContextItem` IR | 删除；会话直接使用 `Vec<ChatMessage>` |
+| `LanguageModel` 端口 | 删除；保留薄 `ChatModel` seam |
+| 每厂商手写 Codec | 由 genai adapter 承担 |
+| 共享 ContextCompiler | 删除；分组由 genai 消息结构自然表达，结构校验留在 `ContextValidator` |
+| Provider Profile 能力表 | genai 内部处理；theta 侧暂不维护 |
+| ConversionReport | 未实现；损失通过 `Unsupported`、tracing 和测试暴露 |
+| 每请求 StreamDecoder | 未实现；当前只有非流式 `complete` |
+
+仍然有效的结论：
+
+- 会话上下文使用 genai 的有序 `ChatMessage[]`；
+- 工具调用和工具响应保持 `call_id` 稳定；
+- reasoning／signature 必须回到正确的消息顺序；
+- Agent 编排不依赖具体厂商 wire type；
+- 流式应作为独立方法增量加入，不能污染非流式路径。
 
 ## 1. 设计目标
 
@@ -529,6 +565,8 @@ Agent
 10. Canonical Context 的修改能够使相关回放状态正确失效。
 
 ## 18. 最终方向
+
+> 注：以下为 2026-11-29 的历史结论。当前实现见第 0 节：ContextCompiler、厂商 Codec 和 ConversionReport 已由 `GenaiModel` + genai 取代。
 
 推荐的最终形态不是“一个双向 Trait 加若干厂商实现”，而是：
 
