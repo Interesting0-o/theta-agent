@@ -1,22 +1,24 @@
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use genai::ModelIden;
+use genai::adapter::AdapterKind;
+use genai::chat::{
+    ChatRequest, ChatResponse, ChatRole, ContentPart, MessageContent, StopReason, ToolCall, Usage,
+};
 use serde_json::json;
 use theta::core::dispatcher::Dispatcher;
 use theta::domain::agent::events::{ContextEvent, LLMRequest, ToolCallRequest, UserInput};
 use theta::domain::event::{EventEnvelope, EventScope};
 use theta::domain::id::{AgentStateId, RunId};
-use theta::domain::llm::{
-    AssistantMessage, Candidate, ContextItem, FinishReason, LanguageModel, LlmError, ModelRequest,
-    ModelResponse, ToolCall, Usage,
-};
+use theta::domain::llm::ChatModel;
 use theta::nodes::agent_actor::AgentActor;
 use theta::nodes::llm_node::LLMNode;
 use theta::nodes::tool_node::ToolNode;
 use theta::service::mailbox::AgentMailbox;
 
 struct ScriptedModel {
-    calls: Mutex<Vec<ModelRequest>>,
+    calls: Mutex<Vec<ChatRequest>>,
 }
 
 impl ScriptedModel {
@@ -28,42 +30,38 @@ impl ScriptedModel {
 }
 
 #[async_trait]
-impl LanguageModel for ScriptedModel {
-    async fn complete(&self, request: &ModelRequest) -> Result<ModelResponse, LlmError> {
+impl ChatModel for ScriptedModel {
+    async fn complete(&self, request: ChatRequest) -> genai::Result<ChatResponse> {
         let mut calls = self.calls.lock().unwrap();
-        calls.push(request.clone());
+        calls.push(request);
         let turn = calls.len();
 
-        if turn == 1 {
-            Ok(ModelResponse {
-                provider_response_id: Some("resp_1".to_string()),
-                candidates: vec![Candidate {
-                    items: vec![ContextItem::ToolCall(
-                        ToolCall::new("call_1", "echo", json!({ "text": "hi" }))
-                            .with_raw_arguments("{\"text\":\"hi\"}"),
-                    )],
-                    finish_reason: FinishReason::ToolCalls,
-                    raw_finish_reason: Some("tool_calls".to_string()),
-                }],
-                usage: Usage::default(),
-                replay_state: Vec::new(),
-                raw: None,
-            })
+        let content = if turn == 1 {
+            MessageContent::from_parts(vec![ContentPart::ToolCall(ToolCall {
+                call_id: "call_1".to_string(),
+                fn_name: "echo".to_string(),
+                fn_arguments: json!({ "text": "hi" }),
+                thought_signatures: None,
+            })])
         } else {
-            Ok(ModelResponse {
-                provider_response_id: Some("resp_2".to_string()),
-                candidates: vec![Candidate {
-                    items: vec![ContextItem::AssistantMessage(AssistantMessage::text(
-                        "done",
-                    ))],
-                    finish_reason: FinishReason::Stop,
-                    raw_finish_reason: Some("stop".to_string()),
-                }],
-                usage: Usage::default(),
-                replay_state: Vec::new(),
-                raw: None,
-            })
-        }
+            MessageContent::from_text("done")
+        };
+        let stop_reason = if turn == 1 {
+            StopReason::ToolCall("tool_calls".to_string())
+        } else {
+            StopReason::Completed("stop".to_string())
+        };
+
+        Ok(ChatResponse {
+            content,
+            reasoning_content: None,
+            model_iden: ModelIden::new(AdapterKind::OpenAI, "test-model"),
+            provider_model_iden: ModelIden::new(AdapterKind::OpenAI, "test-model"),
+            stop_reason: Some(stop_reason),
+            usage: Usage::default(),
+            captured_raw_body: None,
+            response_id: Some(format!("resp_{turn}")),
+        })
     }
 }
 
@@ -94,18 +92,25 @@ async fn second_request_replays_tool_call_and_result_without_loss() {
         let calls = model.calls.lock().unwrap();
         assert_eq!(calls.len(), 2, "agent loop must issue a second request");
 
-        let second_input = &calls[1].input;
-        assert_eq!(second_input.len(), 3);
-        assert!(matches!(second_input[0], ContextItem::UserMessage(_)));
+        let second_input = &calls[1];
+        assert_eq!(second_input.messages.len(), 3);
+        assert_eq!(second_input.messages[0].role, ChatRole::User);
 
-        let call = second_input[1]
-            .as_tool_call()
+        let call = second_input.messages[1]
+            .content
+            .tool_calls()
+            .into_iter()
+            .next()
             .expect("tool call must be replayed");
-        assert_eq!(call.call_id.as_str(), "call_1");
-        assert_eq!(call.raw_arguments.as_deref(), Some("{\"text\":\"hi\"}"));
+        assert_eq!(call.call_id, "call_1");
+        assert_eq!(call.fn_arguments, json!({ "text": "hi" }));
 
-        let result = second_input[2]
-            .as_tool_result()
+        assert_eq!(second_input.messages[2].role, ChatRole::Tool);
+        let result = second_input.messages[2]
+            .content
+            .tool_responses()
+            .into_iter()
+            .next()
             .expect("tool result must be replayed");
         assert_eq!(result.call_id, call.call_id);
     }
@@ -116,14 +121,10 @@ async fn second_request_replays_tool_call_and_result_without_loss() {
         .unwrap()
         .expect("state saved");
     assert_eq!(state.context.len(), 4);
-    assert!(state.context[1].as_tool_call().is_some());
-    assert!(state.context[2].as_tool_result().is_some());
-
-    let ContextItem::AssistantMessage(message) = &state.context[3] else {
-        panic!("expected final assistant message");
-    };
+    assert_eq!(state.context[1].content.tool_calls()[0].call_id, "call_1");
     assert_eq!(
-        message.parts[0],
-        theta::domain::llm::ContentBlock::text("done")
+        state.context[2].content.tool_responses()[0].call_id,
+        "call_1"
     );
+    assert_eq!(state.context[3].content.texts(), vec!["done"]);
 }

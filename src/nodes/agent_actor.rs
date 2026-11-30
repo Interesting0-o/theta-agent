@@ -6,8 +6,8 @@ use crate::domain::agent::events::{
 use crate::domain::agent::state::AgentState;
 use crate::domain::consumer::Consumer;
 use crate::domain::event::{BoxError, EventEnvelope};
-use crate::domain::llm::{ContextItem, LlmError, ModelRequest, ToolCall, UserMessage};
 use crate::service::mailbox::{AgentMailbox, AgentMailboxError, StateTransition};
+use genai::chat::{ChatMessage, ChatRequest, ChatResponse, ToolCall};
 
 /// Agent 状态机与上下文组装点。
 ///
@@ -28,7 +28,7 @@ impl AgentActor {
     /// 当前直接使用完整上下文；后续的 token 裁剪、摘要和检索注入都在这里接入。
     fn build_llm_request(state: &AgentState) -> LLMRequest {
         LLMRequest {
-            request: ModelRequest::new(state.context.clone()),
+            request: ChatRequest::new(state.context.clone()),
         }
     }
 
@@ -44,11 +44,7 @@ impl AgentActor {
                 let mut state = current
                     .cloned()
                     .unwrap_or_else(|| AgentState::new(state_id));
-                state
-                    .context
-                    .push(ContextItem::UserMessage(UserMessage::text(
-                        event.input.clone(),
-                    )));
+                state.context.push(ChatMessage::user(event.input.clone()));
 
                 let request = envelope.reply(Self::build_llm_request(&state));
                 Ok(StateTransition::new(state).with_effect(request))
@@ -70,19 +66,20 @@ impl AgentActor {
                 };
 
                 let mut state = current.clone();
-                let candidate = event.response.candidates.first().ok_or_else(|| {
-                    LlmError::Provider("llm response has no candidate".to_string())
-                })?;
-                let items = candidate.items.clone();
-                state.context.extend(items.iter().cloned());
-
-                let calls: Vec<ToolCall> = items
-                    .into_iter()
-                    .filter_map(|item| match item {
-                        ContextItem::ToolCall(call) => Some(call),
-                        _ => None,
-                    })
-                    .collect();
+                let ChatResponse {
+                    content,
+                    reasoning_content,
+                    ..
+                } = event.response;
+                let calls: Vec<ToolCall> = content.tool_calls().into_iter().cloned().collect();
+                let contains_reasoning = content.contains_reasoning_content();
+                let mut assistant = ChatMessage::assistant(content);
+                if !contains_reasoning {
+                    assistant = assistant.with_reasoning_content(reasoning_content);
+                }
+                if !assistant.content.parts().is_empty() {
+                    state.context.push(assistant);
+                }
 
                 let mut transition = StateTransition::new(state);
                 if !calls.is_empty() {
@@ -107,9 +104,9 @@ impl AgentActor {
                 };
 
                 let mut state = current.clone();
-                state
-                    .context
-                    .extend(event.results.iter().cloned().map(ContextItem::ToolResult));
+                for result in event.results {
+                    state.context.push(ChatMessage::from(result));
+                }
 
                 let request = envelope.reply(Self::build_llm_request(&state));
                 Ok(StateTransition::new(state).with_effect(request))

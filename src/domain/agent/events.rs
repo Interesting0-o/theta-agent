@@ -1,7 +1,7 @@
 //! Agent 领域事件。
 
 use crate::domain::event::Event;
-use crate::domain::llm::{ModelRequest, ModelResponse, ToolCall, ToolResult};
+use genai::chat::{ChatRequest, ChatResponse, ToolCall, ToolResponse};
 
 /// 用户输入事件，由 CLI 或上层入口发布给 agent。
 #[derive(Clone)]
@@ -20,20 +20,20 @@ impl Event for UserInput {
 ///
 /// 只携带本次调用所需的完整请求；历史由 `AgentActor` 维护。
 pub struct LLMRequest {
-    /// 本次调用的完整请求。
-    pub request: ModelRequest,
+    /// 本次调用的完整 chat request。
+    pub request: ChatRequest,
 }
 
 impl Event for LLMRequest {}
 
 /// 一次 LLM 调用完成事件。
 ///
-/// 响应中的 Item 由 `AgentActor` 按原顺序追加到上下文；工具调用和推理
+/// 响应中的消息由 `AgentActor` 按原顺序追加到上下文；工具调用和推理
 /// 内容不能在这里被扁平化。
 #[derive(Clone)]
 pub struct LLMCompleted {
-    /// 厂商无关的补全响应。
-    pub response: ModelResponse,
+    /// genai 的补全响应。
+    pub response: ChatResponse,
 }
 
 impl Event for LLMCompleted {
@@ -60,8 +60,8 @@ impl Event for ToolCallRequest {
 /// 工具调用的集中执行结果。
 #[derive(Clone)]
 pub struct ToolCallResponse {
-    /// 本次执行的工具结果 Item。
-    pub results: Vec<ToolResult>,
+    /// 本次执行的工具结果。
+    pub results: Vec<ToolResponse>,
 }
 
 impl Event for ToolCallResponse {}

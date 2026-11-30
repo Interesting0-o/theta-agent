@@ -4,16 +4,16 @@ use std::sync::Arc;
 
 use crate::domain::event::BoxError;
 use crate::domain::id::AgentStateId;
-use crate::domain::llm::ContextItem;
 use async_trait::async_trait;
+use genai::chat::ChatMessage;
 
 /// 一份 agent 会话状态。
 #[derive(Debug, Clone)]
 pub struct AgentState {
     /// 会话标识，必须与事件信封中的 `state_id` 保持一致。
     pub state_id: AgentStateId,
-    /// 有序的上下文 Item。
-    pub context: Vec<ContextItem>,
+    /// 有序的 genai 对话消息。
+    pub context: Vec<ChatMessage>,
     /// 待处理的输入请求批
     pub inputs_batch: Option<String>,
 }

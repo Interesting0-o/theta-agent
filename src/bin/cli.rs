@@ -6,9 +6,9 @@ use theta::core::dispatcher::Dispatcher;
 use theta::domain::agent::events::{ContextEvent, LLMRequest, ToolCallRequest, UserInput};
 use theta::domain::event::{BoxError, EventEnvelope, EventScope};
 use theta::domain::id::{AgentStateId, RunId};
-use theta::domain::llm::LanguageModel;
+use theta::domain::llm::ChatModel;
 use theta::domain::producer::Producer;
-use theta::infrastructure::llm::OpenAiChatModel;
+use theta::infrastructure::llm::GenaiModel;
 use theta::nodes::agent_actor::AgentActor;
 use theta::nodes::llm_node::LLMNode;
 use theta::nodes::print_worker::PrintWorker;
@@ -61,16 +61,15 @@ async fn main() {
     let dispatcher = Dispatcher::new();
     let mailbox = AgentMailbox::in_memory(dispatcher.publisher());
     let actor = Arc::new(AgentActor::new(mailbox));
-    let llm_model: Arc<dyn LanguageModel> = match config().chat_model_provider.as_str() {
-        "" | "openai" | "openai-compatible" | "openai_chat" | "chat_completions" => {
-            Arc::new(OpenAiChatModel::new(
-                config().chat_model_api_key.clone(),
-                &config().chat_model_base_url,
-                &config().chat_model_name,
-            ))
-        }
-        provider => {
-            eprintln!("unsupported chat model provider: {provider}");
+    let llm_model: Arc<dyn ChatModel> = match GenaiModel::new(
+        config().chat_model_api_key.clone(),
+        &config().chat_model_base_url,
+        &config().chat_model_name,
+        &config().chat_model_provider,
+    ) {
+        Ok(model) => Arc::new(model),
+        Err(error) => {
+            eprintln!("failed to initialize chat model: {error}");
             return;
         }
     };

@@ -24,7 +24,10 @@ pub struct Config {
     pub chat_model_api_key: SecretString,
     /// 对话模型 API 地址，对应 `CHAT_MODEL_BASE_URL`。
     pub chat_model_base_url: String,
-    /// 对话模型提供方，对应 `CHAT_MODEL_PROVIDER`；为空表示不指定。
+    /// 对话模型提供方，对应 `CHAT_MODEL_PROVIDER`。
+    ///
+    /// 取值为 genai adapter kind（如 `openai`、`anthropic`、`gemini`、`ollama`）；
+    /// 为空时按 `openai` 处理。
     pub chat_model_provider: String,
 }
 
