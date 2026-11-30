@@ -12,6 +12,7 @@
 - **单写者 AgentActor**：负责状态机与上下文组装，通过 mailbox 提交状态变更并驱动下游节点。
 - **统一入站事件**：`UserInput`、`LLMCompleted`、`ToolCallResponse` 统一为 `ContextEvent`，AgentActor 只保留一个订阅和一条有序事件流。
 - **无状态 LLMNode**：只消费 `LLMRequest`、调用模型并发布 `ContextEvent::LLMCompleted`，不保存会话历史。
+- **统一 LLM 接入**：会话、事件和工具直接使用 genai 类型；厂商协议、认证和端点由 `genai` 承担，theta 只保留薄 `ChatModel` 和工具配对校验。
 - **可拆分的输出节点**：`PrintWorker` 消费 `ContextEvent`，负责终端输出。
 
 ## 当前事件流
@@ -21,7 +22,7 @@ Stdin
   -> ContextEvent::UserInput
   -> AgentActor          # 通过 mailbox 串行更新 AgentState，组装上下文
   -> LLMRequest
-  -> LLMNode             # 调用 OpenAI-compatible provider
+  -> LLMNode             # 通过 genai 调用配置的 provider
   -> ContextEvent::LLMCompleted
   -> PrintWorker         # 输出到终端
 
@@ -46,8 +47,10 @@ cargo run --bin cli
 |---|---|
 | `CHAT_MODEL_NAME` | 模型名称，例如 `qwen2.5:7b` |
 | `CHAT_MODEL_API_KEY` | API key；本地 Ollama 等无需鉴权的服务可留空 |
-| `CHAT_MODEL_BASE_URL` | OpenAI-compatible API 地址，例如 `http://localhost:11434/v1` |
-| `CHAT_MODEL_PROVIDER` | 提供方，留空表示使用默认值 |
+| `CHAT_MODEL_BASE_URL` | API 基础地址；留空使用 genai 默认端点，例如 `http://localhost:11434/v1` |
+| `CHAT_MODEL_PROVIDER` | genai adapter，例如 `openai`、`anthropic`、`gemini`、`ollama`、`deepseek`；留空按 `openai` 处理 |
+
+> `ollama` adapter 使用原生 Ollama API，`CHAT_MODEL_BASE_URL` 留空即可；如果使用 Ollama 的 OpenAI-compatible `/v1` 端点，请把 provider 设为 `openai`。
 
 ## 测试与检查
 
@@ -64,7 +67,7 @@ src/
   core/              # Dispatcher、EventPublisher、死信队列
   service/           # AgentMailbox：封装仓储，按 state_id 串行化状态写入
   nodes/             # AgentActor、LLMNode、PrintWorker
-  infrastructure/    # 内部状态仓储实现，仅 service 使用
+  infrastructure/    # 状态仓储与 genai 薄封装，仅 service/nodes 使用
   bin/cli.rs         # CLI 入口
 docs/                # 架构、ReAct、checkpoint、基础设施调研
 tests/               # 总线路由、mailbox、Actor、LLM 节点集成测试
@@ -77,6 +80,8 @@ tests/               # 总线路由、mailbox、Actor、LLM 节点集成测试
 - [Checkpoint 与评估设计](./docs/checkpoint-evaluation.md)
 - [Command 系统设计](./docs/command-system.md)
 - [基础设施调研结论](./docs/infrastructure-findings.md)
+- [LLM 层实现状态](./docs/llm-implementation-status.md)
+- [LLM 上下文协议与 Rust 中间表示设计](./docs/LLM上下文协议与Rust中间表示设计.md)（IR 设计参考）
 - [待决策清单](./docs/open-decisions.md)
 
 ## Roadmap
@@ -86,6 +91,7 @@ tests/               # 总线路由、mailbox、Actor、LLM 节点集成测试
 - [x] Agent 状态仓储 CRUD 与内存实现
 - [x] AgentActor 单写者闭环
 - [x] 无状态 LLMNode 与独立输出节点
+- [x] 通过 genai 接入 OpenAI/Anthropic/Gemini/Ollama 等协议
 - [ ] 工具调用循环（`ToolCallRequested` / `ToolCallCompleted`）
 - [ ] SQLite 持久化、事件日志与 outbox
 - [ ] 流式输出

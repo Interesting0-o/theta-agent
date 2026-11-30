@@ -1,69 +1,73 @@
-# LLM 上下文 IR 实现状态与待办
+# LLM 层实现状态
 
-> 更新日期：2026-11-29
-> 设计依据：[LLM 上下文协议与 Rust 中间表示设计](./LLM上下文协议与Rust中间表示设计.md)、[LLM 中间表示双向编解码设计方向](./LLM中间表示双向编解码设计方向.md)
+> 更新日期：2026-11-30
+> 决策记录：[D11：LLM 协议层采用 genai + 薄隔离](./open-decisions.md#d11-llm-协议层采用-genai--薄隔离)、[D12：会话与事件模型直接采用 genai 抽象](./open-decisions.md#d12-会话与事件模型直接采用-genai-抽象)
+> 设计背景：[LLM 上下文协议与 Rust 中间表示设计](./LLM上下文协议与Rust中间表示设计.md)（IR 部分为概念参考）
 
-## 1. 当前状态
+## 1. 当前架构
 
-### 已实现
+```text
+AgentActor
+  -> AgentState.context: Vec<genai::chat::ChatMessage>
+  -> ChatRequest
+  -> ChatModel（薄封装）
+       - ContextValidator：工具配对与未完成事务
+       - GenaiModel：配置 client / provider / endpoint
+  -> genai（厂商协议、认证、端点、流式）
+  -> ChatResponse
+  -> LLMCompleted
+```
+
+原则：
+
+- 会话、事件和状态直接使用 genai 的 `ChatMessage`、`ChatRequest`、`ChatResponse`、`ToolCall`、`ToolResponse`。
+- 不再维护 `ContextItem` / `ModelRequest` / `ModelResponse` / `LanguageModel` 这一套并行 IR。
+- 只保留两个薄 seam：`ChatModel`（配置与测试替换）和 `ContextValidator`（agent 工具事务语义）。
+- genai 的 wire 类型和 serde 结构不转换成 theta 自有格式；持久化暂时直接使用 genai 的 serde。
+
+## 2. 已实现
 
 | 模块 | 状态 | 位置 |
 | --- | --- | --- |
-| Canonical Context / ContextItem | 完成 | `src/domain/llm.rs` |
-| Item / ToolCall / ToolResult / Reasoning 独立建模 | 完成 | `src/domain/llm.rs` |
-| ProviderState / ItemMeta / ItemId | 完成 | `src/domain/llm.rs`、`src/domain/id.rs` |
-| `LanguageModel` 非流式端口 | 完成 | `src/domain/llm.rs` |
-| AgentState / 事件迁移到 ContextItem | 完成 | `src/domain/agent/` |
-| ContextCompiler 逻辑轮次与工具事务分组 | 完成（基础版） | `src/infrastructure/llm/compiler.rs` |
-| ContextValidator 工具配对与未完成事务校验 | 完成 | `src/infrastructure/llm/validator.rs` |
-| ConversionReport / ConversionWarning | 完成（编码侧） | `src/infrastructure/llm/conversion.rs` |
-| OpenAI Chat Codec（encoder / decoder / profile / client） | 完成 | `src/infrastructure/llm/openai_chat/` |
-| OpenAI 拆分/折叠规则 | 完成 | `OpenAiChatCodec` |
+| 会话上下文直接使用 `Vec<ChatMessage>` | 完成 | `src/domain/agent/state.rs` |
+| 事件直接携带 genai 类型 | 完成 | `src/domain/agent/events.rs` |
+| `ChatModel` 薄端口 | 完成 | `src/domain/llm.rs` |
+| `GenaiModel` 配置 client / provider / endpoint | 完成 | `src/infrastructure/llm/genai.rs` |
+| OpenAI / Anthropic / Gemini / Ollama / DeepSeek 等协议接入 | 由 genai 提供 | `genai 0.7.6` |
+| 自定义端点、空 API key、provider 别名 | 完成 | `GenaiModel::new`、CLI |
+| 工具配对与未完成事务校验 | 完成 | `src/domain/agent/validator.rs` |
+| AgentActor 工具调用闭环 | 完成 | `src/nodes/agent_actor.rs` |
+| ToolNode 生成 `ToolResponse` | 完成 | `src/nodes/tool_node.rs` |
 | 第二次请求回放集成测试 | 完成 | `tests/llm_loop.rs` |
-| 无网络 codec golden fixture 测试 | 完成 | `tests/openai_chat_codec.rs` |
 
-### 部分完成
+## 3. 已删除 / 已取代
 
-- `ConversionReport` 目前只挂在 `EncodedRequest` 上，并通过 tracing 输出；`ModelResponse` / `LLMCompleted` 还拿不到报告。
-- `ProviderState` 已有结构，但只有 OpenAI Chat 的响应级状态；Item 级回放、修改失效判断未实现。
-- `OpenAiChatProfile` 目前只承载推理回放策略；能力表、DeepSeek 等 Provider Profile 尚未建立。
-- `ContextCompiler` 只做基础分组；Instructions、编码模式、服务端会话位置等逻辑单元尚未实现。
-- 未知字段只保存在 `ModelResponse.raw`，尚未逐项转成 `NonStandard` / `ProviderOpaque`。
-- `ToolResult.is_error` 在 OpenAI Chat 路径只记录警告，没有业务语义上的等价编码。
+- 旧的 `src/domain/llm.rs` IR 实现：`ContextItem`、`ModelRequest` / `ModelResponse`、`LanguageModel`、`LlmError`；当前该文件只保留 `ChatModel` 薄端口。
+- `ItemId` / `ToolCallId`：genai 直接使用 `String` 作为 call id。
+- `src/infrastructure/llm/openai_chat/`：手写 OpenAI Chat encoder/decoder/client/profile。
+- `src/infrastructure/llm/compiler.rs`、`conversion.rs`：自研轮次编译与转换报告。
+- `tests/llm.rs`、`tests/id.rs`、`tests/context_compiler.rs`、`tests/openai_chat_codec.rs`。
+- 两份 IR 设计文档保留为概念与历史参考，不代表当前实现。
 
-## 2. TODO
+## 4. TODO
 
-### P0：继续闭环
+### P0
 
-- [ ] 把 `ConversionReport` 暴露到应用层（`ModelResponse`、`LLMCompleted` 或独立结果类型）。
-- [ ] 实现 Item 级 `ProviderState` 的保存、读取与失效判断。
-- [ ] 建立 canonical / provider / part ID 映射，区分 Response ID、Item ID、ToolCall ID、Part ID。
-- [ ] 设计并实现流式 `StreamEvent` 与每请求 `StreamDecoder`。
-- [ ] 补齐不完整工具事务在 Application 层的处理策略（继续、取消、失败结果、截断、人工处理）。
+- [ ] 用真实 provider 做录制回放验收（环境变量门控，覆盖 OpenAI-compatible、Anthropic、Gemini 中实际使用的组合）。
+- [ ] 流式输出：在 `ChatModel` 上增加独立流式方法，不要把流式状态塞进 `ChatResponse`。
+- [ ] 持久化边界：上 SQLite 前决定直接存 genai serde，还是加一层稳定 DTO。
+- [ ] 明确工具错误语义：genai `ToolResponse` 没有 `is_error`，当前只能把错误文本写进 content。
+- [ ] 不完整工具事务的应用层处理策略（继续、取消、失败结果、截断、人工处理）。
 
-### P1：多厂商与治理
+### P1
 
-- [ ] 实现 Anthropic Messages Codec。
-- [ ] 实现 Gemini GenerateContent Codec，包括无 id `functionCall` 的稳定合成 id。
-- [ ] 建立 ProviderProfile 能力表与显式降级策略。
-- [ ] 增加 DeepSeek `reasoning_content` 等 OpenAI-compatible Profile。
-- [ ] 实现跨厂商语义投影与 `ConversionWarning`。
-- [ ] 实现服务端会话续接模式，以及失效时回退到完整历史。
-- [ ] 将未知字段逐项映射为 `NonStandard` / `ProviderOpaque`，减少对 `raw` 的依赖。
-- [ ] 增加真实提供商的第二次请求集成验收（环境变量门控）。
+- [ ] genai 升级策略：保持精确 pin，升级前跑映射/集成测试和真实 provider 录制回放。
+- [ ] `CustomPart` 和 provider 特有字段的验收与回放。
+- [ ] 多模态内容、流式工具调用和并行工具调用的验收。
+- [ ] 重试、超时和限流策略。
 
-### P2：文档与依赖
+## 5. 已知风险
 
-- [ ] 更新 `docs/infrastructure-findings.md` 中关于 `edgequake-llm` 的过时结论。
-- [ ] 决定 `async-openai` 从 0.34.0 升级到最新版本的时机。
-- [ ] 为 Provider Profile、流式聚合和编码模式补充决策记录。
-
-## 3. 未办事项与已知缺口
-
-- 编解码目前只覆盖 OpenAI Chat Completions；OpenAI Responses、Anthropic、Gemini、Bedrock 均未实现。
-- `LanguageModel` 只有 `complete`，没有 `stream`；流式增量、取消和中断恢复未实现。
-- `ModelRequest.system` 仍是单条字符串，尚未支持多条 Instructions / developer 消息。
-- `ContextCompiler` 还不区分完整历史、服务端续接、跨厂商切换三种编码模式。
-- 转换报告尚未进入持久化或事件日志，应用层无法编程读取降级信息。
-- 回放状态与业务字段的版本/失效关系尚未建模，修改历史后无法判断旧状态是否仍可复用。
-- OpenAI Chat 对未知 `finish_reason` 等字段的反序列化容错仍依赖 async-openai 类型，缺少 Provider Profile 兜底。
+- genai 仍是 1.0 之前的版本，API、错误类型和 serde 形状可能变化；现在这些类型直接进入状态、事件和持久化，升级影响面比之前更大。
+- 通用中立模型会隐藏部分厂商细节；需要时通过 `CustomPart` 保留，不能假设所有字段都无损。
+- 当前没有结构化转换报告，映射损失主要依赖 `Unsupported`、tracing 和测试发现。

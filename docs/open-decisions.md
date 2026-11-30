@@ -22,6 +22,8 @@
 | D8 | `rmcp` 版本 | P1 | 3.10.0，先 spike | MCP 兼容性 |
 | D9 | Workspace 快照方式 | P1 | 临时 index + `write-tree` | Checkpoint、评估 |
 | D10 | 审批策略细则 | P1 | 只读允许、写/命令询问 | 安全、CLI、非交互模式 |
+| D11 | LLM 协议层：自研 vs genai | P0 | genai 0.7.6 + 薄隔离 | `Cargo.toml`、`infrastructure/llm`、配置文档 |
+| D12 | 会话/事件模型：自研 IR vs genai 抽象 | P0 | 直接采用 genai 类型 | `domain/agent`、`nodes`、`tests` |
 
 优先级含义：
 
@@ -433,4 +435,25 @@ D3（Checkpoint 范围）
 
 ### 决策记录
 
-（暂无）
+### D11: LLM 协议层采用 genai + 薄隔离
+
+- 日期：2026-11-30
+- 状态：accepted
+- 决定：删除自研 OpenAI Chat 编解码与上下文编译器，改用 `genai 0.7.6` 承担厂商协议、认证、端点、重试和流式；theta 只保留 `LanguageModel` 端口、Canonical Context、工具配对校验和事件流语义。
+- 理由：协议覆盖广（OpenAI/Anthropic/Gemini/Ollama/DeepSeek 等）、维护活跃、减少自研；不以“已被充分证明是最稳定的生产基础设施”为依据。
+- 备选：继续自研完整协议层（维护成本高、厂商差异长尾）；仅替换 OpenAI 传输层（无法解决多厂商）。
+- 风险与兜底：genai < 1.0，升级可能有破坏性变更；精确 pin `=0.7.6`，领域层和持久化不直接依赖 genai 的 serde 结构，升级前用映射测试和录制回放验证。
+- 影响：`Cargo.toml`、`src/infrastructure/llm/`、`src/bin/cli.rs`、README 配置说明。
+- 后续：补真实 provider 的录制回放测试；需要流式时在 `ChatModel` 上增加独立方法，不把流式细节带进会话状态。
+- 后续（2026-11-30）：D12 已进一步删除 Canonical Context 和 `LanguageModel`，直接采用 genai 类型。
+
+### D12: 会话与事件模型直接采用 genai 抽象
+
+- 日期：2026-11-30
+- 状态：accepted
+- 决定：删除 `domain/llm.rs` 的 `ContextItem` / `ModelRequest` / `ModelResponse` / `LanguageModel`；`AgentState.context` 改为 `Vec<ChatMessage>`，事件直接携带 `ChatRequest`、`ChatResponse`、`ToolCall`、`ToolResponse`。只保留薄 `ChatModel` 封装和 `ContextValidator`。
+- 理由：genai 的中立模型已经覆盖会话、工具、reasoning 和 custom part 需求；继续维护第二套 IR 只增加映射和同步成本，当前阶段不需要多 SDK 或独立持久化格式。
+- 备选：保留 Canonical IR 作为长期存档格式（多一层映射和版本管理）；只替换传输层（这次已验证映射层本身也没有足够价值）。
+- 风险与兜底：genai 类型进入状态、事件和持久化，pre-1.0 升级会影响全局；精确 pin，升级前跑集成与录制回放测试，上 SQLite 前决定 DTO 或接受迁移。
+- 影响：`src/domain/agent/`、`src/nodes/`、`src/infrastructure/llm/`、`tests/`、文档。
+- 后续：补流式端口；决定持久化格式；补真实 provider 验收。

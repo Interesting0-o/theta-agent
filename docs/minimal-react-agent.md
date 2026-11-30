@@ -342,6 +342,8 @@ Checkpoint 触发点：
 - 更推荐由 AgentActor 保证单 in-flight 请求，LlmNode 只做 provider 级限流；
 - 不要把 DB 事务或 workspace 锁持有跨越 LLM 调用。
 
+当前 provider 接入由 genai 承担；上述单 in-flight 和 session 锁约束不变。
+
 ## 9. 多 agent 扩展预留
 
 ### 9.1 communicate_with_other_agent

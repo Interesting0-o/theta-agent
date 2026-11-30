@@ -75,6 +75,8 @@ LLM 节点本身不保存会话历史。它只根据请求中携带的上下文�
 - LLM 调用可以被记录、重放和替换；
 - 会话状态只存在于 Agent Actor 中。
 
+当前实现中，LLM 节点依赖薄 `ChatModel`，会话/事件直接使用 genai 的 `ChatMessage` / `ChatRequest` / `ChatResponse`；厂商协议、认证和端点由 genai 承担，节点仍然是无状态的。
+
 ### 2.3 工具分类：普通工具（能力工具）与编排工具
 
 建议用“是否扩展 agent 的外部能力”作为主分类：

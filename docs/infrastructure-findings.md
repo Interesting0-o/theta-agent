@@ -4,6 +4,8 @@
 范围：tool call 处理、MCP 接入、checkpoint、数据库持久化与事务。  
 原则：本文只记录**已在本地源码/依赖中核实**，或**已对照一手资料核实**的内容；未确定的决策见 [待决策清单](./open-decisions.md)，不与事实混写。
 
+> 更新（2026-11-30）：LLM 协议层已改用 `genai 0.7.6`（见 [D11](./open-decisions.md#d11-llm-协议层采用-genai--薄隔离)）。本文第 1、2 节中关于 `edgequake-llm` 和旧流式事件流的内容保留为当时的调研记录。
+
 标注约定：
 
 - 【本地核实】直接读取本仓库、Cargo 元数据或已下载的 crate 源码得到。
@@ -23,13 +25,13 @@
 | edition | 2024 |
 | 事件系统 | `src/core/dispatcher.rs` + `src/core/dead_letter.rs`，已有 7 个测试 |
 | 领域抽象 | `Event` / `Consumer` / `Producer` |
-| LLM 依赖 | `edgequake-llm 0.10.10`（MSRV 1.95，edition 2021） |
+| LLM 依赖 | 当前 `genai 0.7.6`；调研时为 `edgequake-llm 0.10.10`（MSRV 1.95，edition 2021） |
 | 其他依赖 | `async-trait 0.1.92`、`dotenv 0.15.0`、`tokio 1.54.1` |
 | 当前 tokio 实际 feature | 传递依赖启用了 `full`；但 `Cargo.toml` 只声明了 `macros`、`rt-multi-thread` |
 
 【设计约束】不要依赖传递启用的 tokio feature。需要 MCP 子进程、超时、文件操作时，应在 `Cargo.toml` 中显式声明 `process`、`time`、`fs`、`signal` 等 feature。
 
-### 1.2 当前模型配置【本地核实】
+### 1.2 调研时模型配置【本地核实】
 
 `.env` 中的配置形态：
 
@@ -53,6 +55,8 @@
 ## 2. Tool call 处理
 
 ### 2.1 `edgequake-llm` 已提供的能力【本地核实】
+
+> 历史调研记录；当前对应能力由 `genai` 提供。
 
 `src/traits.rs` 中的核心契约：
 
@@ -120,7 +124,7 @@ Schema 限制：
 
 【设计约束】theta 的 ToolExecutor 必须实现上述语义；不能把 tool error 和 fatal error 混成同一个 `anyhow::Error`。
 
-### 2.4 建议的 theta 事件流
+### 2.4 建议的 theta 事件流（历史；当前尚未接入流式）
 
 ```text
 LlmRequest
