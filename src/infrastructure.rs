@@ -1,4 +1,3 @@
-//! 存储与外部服务实现。
+//! 持久化等基础设施实现。
 
 pub mod in_memory_repo;
-pub mod llm;

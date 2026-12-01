@@ -8,16 +8,14 @@ use genai::chat::{
     ChatMessage, ChatResponse, ChatRole, ContentPart, MessageContent, StopReason, ToolCall, Usage,
 };
 use serde_json::json;
-use theta::core::dispatcher::{Dispatcher, EventPublisher};
-use theta::domain::agent::events::{
+use theta::application::agent_actor::AgentActor;
+use theta::application::handlers::tool_call::ToolCallHandler;
+use theta::bootstrap;
+use theta::domain::events::agent::{
     ContextEvent, LLMCompleted, LLMRequest, ToolCallRequest, UserInput,
 };
-use theta::domain::consumer::Consumer;
-use theta::domain::event::{BoxError, EventEnvelope, EventScope};
-use theta::domain::id::{AgentStateId, RunId};
-use theta::nodes::agent_actor::AgentActor;
-use theta::nodes::tool_node::ToolNode;
-use theta::service::mailbox::AgentMailbox;
+use theta::messaging::{AgentStateId, BoxError, Consumer, EventEnvelope, EventScope, RunId};
+use theta::runtime::{Dispatcher, EventPublisher};
 
 fn tool_call(id: &str) -> ToolCall {
     ToolCall {
@@ -124,8 +122,8 @@ impl Consumer<LLMRequest> for RequestRecorder {
 
 #[tokio::test]
 async fn user_input_updates_state_and_publishes_llm_request() {
-    let dispatcher = Dispatcher::new();
-    let mailbox = AgentMailbox::in_memory(dispatcher.publisher());
+    let dispatcher = Dispatcher::default();
+    let mailbox = bootstrap::in_memory_mailbox(dispatcher.publisher());
     let recorder = Arc::new(RequestRecorder::default());
 
     dispatcher.subscribe::<LLMRequest, _>(Arc::clone(&recorder));
@@ -161,8 +159,8 @@ async fn user_input_updates_state_and_publishes_llm_request() {
 
 #[tokio::test]
 async fn second_input_appends_to_existing_state() {
-    let dispatcher = Dispatcher::new();
-    let mailbox = AgentMailbox::in_memory(dispatcher.publisher());
+    let dispatcher = Dispatcher::default();
+    let mailbox = bootstrap::in_memory_mailbox(dispatcher.publisher());
     let recorder = Arc::new(RequestRecorder::default());
 
     dispatcher.subscribe::<LLMRequest, _>(Arc::clone(&recorder));
@@ -195,8 +193,8 @@ async fn second_input_appends_to_existing_state() {
 
 #[tokio::test]
 async fn llm_completed_with_tool_calls_persists_message_then_publishes_request() {
-    let dispatcher = Dispatcher::new();
-    let mailbox = AgentMailbox::in_memory(dispatcher.publisher());
+    let dispatcher = Dispatcher::default();
+    let mailbox = bootstrap::in_memory_mailbox(dispatcher.publisher());
     let recorder = Arc::new(ToolRequestRecorder::default());
     let scope = EventScope::new(AgentStateId::new(), RunId::new());
 
@@ -233,8 +231,8 @@ async fn llm_completed_with_tool_calls_persists_message_then_publishes_request()
 
 #[tokio::test]
 async fn tool_call_loop_appends_results_before_next_llm_request() {
-    let dispatcher = Dispatcher::new();
-    let mailbox = AgentMailbox::in_memory(dispatcher.publisher());
+    let dispatcher = Dispatcher::default();
+    let mailbox = bootstrap::in_memory_mailbox(dispatcher.publisher());
     let scope = EventScope::new(AgentStateId::new(), RunId::new());
     let actor = Arc::new(AgentActor::new(mailbox.clone()));
     let llm = Arc::new(ScriptedLlm {
@@ -244,7 +242,8 @@ async fn tool_call_loop_appends_results_before_next_llm_request() {
 
     dispatcher.subscribe::<ContextEvent, _>(Arc::clone(&actor));
     dispatcher.subscribe::<LLMRequest, _>(Arc::clone(&llm));
-    dispatcher.subscribe::<ToolCallRequest, _>(ToolNode::new(dispatcher.publisher()));
+    dispatcher
+        .subscribe::<ToolCallRequest, _>(ToolCallHandler::new(Arc::new(dispatcher.publisher())));
 
     dispatcher
         .publish(EventEnvelope::new(
@@ -276,8 +275,8 @@ async fn tool_call_loop_appends_results_before_next_llm_request() {
 
 #[tokio::test]
 async fn concurrent_agent_events_are_serialized_by_mailbox() {
-    let dispatcher = Dispatcher::new();
-    let mailbox = AgentMailbox::in_memory(dispatcher.publisher());
+    let dispatcher = Dispatcher::default();
+    let mailbox = bootstrap::in_memory_mailbox(dispatcher.publisher());
     let scope = EventScope::new(AgentStateId::new(), RunId::new());
     let actor = Arc::new(AgentActor::new(mailbox.clone()));
 

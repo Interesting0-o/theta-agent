@@ -1,22 +1,23 @@
+//! 终端输出适配器。
+
 use std::sync::Arc;
 
-use crate::domain::agent::events::ContextEvent;
-use crate::domain::consumer::Consumer;
-use crate::domain::event::{BoxError, EventEnvelope};
+use crate::domain::events::agent::ContextEvent;
+use crate::messaging::{BoxError, Consumer, EventEnvelope};
 
-/// 把 LLM 完成事件输出到标准输出的下游消费者。
+/// 把 LLM 完成事件输出到标准输出的下游适配器。
 #[derive(Default)]
-pub struct PrintWorker;
+pub struct PrintOutput;
 
-impl PrintWorker {
-    /// 创建输出节点。
+impl PrintOutput {
+    /// 创建终端输出适配器。
     pub fn new() -> Self {
         Self
     }
 }
 
 #[async_trait::async_trait]
-impl Consumer<ContextEvent> for PrintWorker {
+impl Consumer<ContextEvent> for PrintOutput {
     async fn consume(
         &self,
         event: Arc<ContextEvent>,

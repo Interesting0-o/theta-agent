@@ -1,11 +1,12 @@
+//! Agent 状态机与上下文组装。
+
 use std::sync::Arc;
 
-use crate::domain::agent::events::{
+use crate::domain::agent::state::AgentState;
+use crate::domain::events::agent::{
     ContextEvent, LLMCompleted, LLMRequest, ToolCallRequest, ToolCallResponse, UserInput,
 };
-use crate::domain::agent::state::AgentState;
-use crate::domain::consumer::Consumer;
-use crate::domain::event::{BoxError, EventEnvelope};
+use crate::messaging::{BoxError, Consumer, EventEnvelope};
 use crate::service::mailbox::{AgentMailbox, AgentMailboxError, StateTransition};
 use genai::chat::{ChatMessage, ChatRequest, ChatResponse, ToolCall};
 

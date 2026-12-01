@@ -4,12 +4,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use theta::core::dead_letter::{DeadLetter, DeadLetterQueue};
-use theta::core::dispatcher::Dispatcher;
-use theta::domain::consumer::Consumer;
-use theta::domain::event::{BoxError, Event, EventEnvelope, EventScope};
-use theta::domain::id::{AgentStateId, EventId, RunId};
-use theta::domain::producer::Producer;
+use theta::messaging::{
+    AgentStateId, BoxError, Consumer, Event, EventEnvelope, EventId, EventScope, Producer, RunId,
+};
+use theta::runtime::{DeadLetter, DeadLetterQueue, Dispatcher};
 use tokio::sync::Notify;
 
 #[derive(Debug)]
@@ -100,7 +98,7 @@ impl Producer for VecProducer {
 
 #[tokio::test]
 async fn pub_sub_fans_out_to_all_subscribers() {
-    let dispatcher = Dispatcher::new();
+    let dispatcher = Dispatcher::default();
     let first = Arc::new(PingCounter::default());
     let second = Arc::new(PingCounter::default());
     dispatcher.subscribe(Arc::clone(&first));
@@ -125,7 +123,7 @@ async fn pub_sub_fans_out_to_all_subscribers() {
 
 #[tokio::test]
 async fn publisher_handle_publishes_to_the_same_bus() {
-    let dispatcher = Dispatcher::new();
+    let dispatcher = Dispatcher::default();
     let counter = Arc::new(PingCounter::default());
     dispatcher.subscribe(Arc::clone(&counter));
 
@@ -167,7 +165,7 @@ impl Consumer<Pong> for MultiCounter {
 
 #[tokio::test]
 async fn one_consumer_can_subscribe_to_multiple_event_types() {
-    let dispatcher = Dispatcher::new();
+    let dispatcher = Dispatcher::default();
     let counter = Arc::new(MultiCounter::default());
     let scope = scope();
     dispatcher.subscribe::<Ping, _>(Arc::clone(&counter));
@@ -190,7 +188,7 @@ async fn one_consumer_can_subscribe_to_multiple_event_types() {
 
 #[tokio::test]
 async fn subscription_preserves_event_order() {
-    let dispatcher = Dispatcher::new();
+    let dispatcher = Dispatcher::default();
     let counter = Arc::new(PingCounter::default());
     let scope = scope();
     dispatcher.subscribe(Arc::clone(&counter));
@@ -208,7 +206,7 @@ async fn subscription_preserves_event_order() {
 
 #[tokio::test]
 async fn slow_subscriber_does_not_block_other_subscribers() {
-    let dispatcher = Dispatcher::with_capacity(64, 1);
+    let dispatcher = Dispatcher::with_capacity(64, 1, 1024);
     let release = Arc::new(Notify::new());
     let slow = Arc::new(SlowConsumer::new(Arc::clone(&release)));
     let fast = Arc::new(PingCounter::default());
@@ -242,7 +240,7 @@ async fn slow_subscriber_does_not_block_other_subscribers() {
 
 #[tokio::test]
 async fn failed_consumption_goes_to_dead_letter_queue() {
-    let dispatcher = Dispatcher::new();
+    let dispatcher = Dispatcher::default();
     dispatcher.subscribe(PingFailer);
 
     dispatcher
@@ -276,7 +274,7 @@ impl Consumer<Pong> for EnvelopeRecorder {
 
 #[tokio::test]
 async fn envelope_metadata_reaches_consumer() {
-    let dispatcher = Dispatcher::new();
+    let dispatcher = Dispatcher::default();
     let recorder = Arc::new(EnvelopeRecorder::default());
     dispatcher.subscribe(Arc::clone(&recorder));
 
@@ -305,7 +303,7 @@ async fn envelope_metadata_reaches_consumer() {
 
 #[tokio::test]
 async fn events_without_subscribers_are_dropped() {
-    let dispatcher = Dispatcher::new();
+    let dispatcher = Dispatcher::default();
 
     dispatcher
         .publish(EventEnvelope::new(scope(), Pong))
@@ -342,7 +340,7 @@ fn dead_letter_queue_is_bounded() {
 
 #[tokio::test]
 async fn run_publishes_producer_events_and_waits_for_completion() {
-    let dispatcher = Dispatcher::new();
+    let dispatcher = Dispatcher::default();
     let counter = Arc::new(PingCounter::default());
     let scope = scope();
     dispatcher.subscribe(Arc::clone(&counter));

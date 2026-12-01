@@ -1,83 +1,36 @@
-use std::io::{self, Write};
 use std::sync::Arc;
 
-use theta::config::config;
-use theta::core::dispatcher::Dispatcher;
-use theta::domain::agent::events::{ContextEvent, LLMRequest, ToolCallRequest, UserInput};
-use theta::domain::event::{BoxError, EventEnvelope, EventScope};
-use theta::domain::id::{AgentStateId, RunId};
-use theta::domain::llm::ChatModel;
-use theta::domain::producer::Producer;
-use theta::infrastructure::llm::GenaiModel;
-use theta::nodes::agent_actor::AgentActor;
-use theta::nodes::llm_node::LLMNode;
-use theta::nodes::print_worker::PrintWorker;
-use theta::nodes::tool_node::ToolNode;
-use theta::service::mailbox::AgentMailbox;
-
-struct StdinProducer {
-    scope: EventScope,
-}
-
-impl StdinProducer {
-    fn new(scope: EventScope) -> Self {
-        Self { scope }
-    }
-}
-
-#[async_trait::async_trait]
-impl Producer for StdinProducer {
-    async fn next(&mut self) -> Result<Option<Arc<EventEnvelope>>, BoxError> {
-        loop {
-            let line = tokio::task::spawn_blocking(|| -> io::Result<Option<String>> {
-                print!("> ");
-                io::stdout().flush()?;
-                let mut input = String::new();
-                match io::stdin().read_line(&mut input)? {
-                    0 => Ok(None),
-                    _ => Ok(Some(input)),
-                }
-            })
-            .await??;
-
-            let Some(input) = line else {
-                return Ok(None);
-            };
-            let input = input.trim_end().to_string();
-            if input.is_empty() {
-                continue;
-            }
-
-            return Ok(Some(Arc::new(EventEnvelope::new(
-                self.scope,
-                ContextEvent::UserInput(UserInput { input }),
-            ))));
-        }
-    }
-}
+use theta::adapters::input::stdin::StdinProducer;
+use theta::adapters::output::print::PrintOutput;
+use theta::application::agent_actor::AgentActor;
+use theta::application::handlers::llm_request::LlmRequestHandler;
+use theta::application::handlers::tool_call::ToolCallHandler;
+use theta::bootstrap;
+use theta::domain::events::agent::{ContextEvent, LLMRequest, ToolCallRequest};
+use theta::messaging::{AgentStateId, EventScope, RunId};
+use theta::service::llm::LlmService;
 
 #[tokio::main]
 async fn main() {
-    let dispatcher = Dispatcher::new();
-    let mailbox = AgentMailbox::in_memory(dispatcher.publisher());
+    let dispatcher = bootstrap::dispatcher();
+    let mailbox = bootstrap::in_memory_mailbox(dispatcher.publisher());
     let actor = Arc::new(AgentActor::new(mailbox));
-    let llm_model: Arc<dyn ChatModel> = match GenaiModel::new(
-        config().chat_model_api_key.clone(),
-        &config().chat_model_base_url,
-        &config().chat_model_name,
-        &config().chat_model_provider,
-    ) {
-        Ok(model) => Arc::new(model),
+    let llm = match LlmService::new() {
+        Ok(llm) => llm,
         Err(error) => {
-            eprintln!("failed to initialize chat model: {error}");
+            eprintln!("failed to initialize LLM service: {error}");
             return;
         }
     };
 
     dispatcher.subscribe::<ContextEvent, _>(Arc::clone(&actor));
-    dispatcher.subscribe::<LLMRequest, _>(LLMNode::with_model(dispatcher.publisher(), llm_model));
-    dispatcher.subscribe::<ContextEvent, _>(PrintWorker::new());
-    dispatcher.subscribe::<ToolCallRequest, _>(ToolNode::new(dispatcher.publisher()));
+    dispatcher.subscribe::<LLMRequest, _>(LlmRequestHandler::new(
+        Arc::new(dispatcher.publisher()),
+        llm,
+    ));
+    dispatcher.subscribe::<ContextEvent, _>(PrintOutput::new());
+    dispatcher
+        .subscribe::<ToolCallRequest, _>(ToolCallHandler::new(Arc::new(dispatcher.publisher())));
 
     let scope = EventScope::new(AgentStateId::new(), RunId::new());
     let producer = StdinProducer::new(scope);

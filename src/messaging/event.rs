@@ -1,3 +1,8 @@
+//! 事件系统契约。
+//!
+//! 这里只定义总线需要的最小词汇： [`Event`]、[`EventEnvelope`]、[`EventScope`]
+//! 与错误类型。具体业务事件由领域层或应用层定义。
+
 use std::any::{Any, TypeId};
 use std::sync::Arc;
 use std::time::SystemTime;

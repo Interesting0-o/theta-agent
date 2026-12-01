@@ -6,7 +6,7 @@ use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use async_trait::async_trait;
 
 use crate::domain::agent::state::{AgentState, AgentStateError, AgentStateRepository};
-use crate::domain::id::AgentStateId;
+use crate::messaging::AgentStateId;
 
 /// 内存状态仓储，适合测试和单进程原型。
 #[derive(Default)]

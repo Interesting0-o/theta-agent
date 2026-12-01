@@ -1,6 +1,9 @@
-//! Agent 领域事件。
+//! Agent 会话循环相关事件。
+//!
+//! 目前 LLM 与工具节点之间的请求/响应契约也放在这里；如果事件数量继续增长，
+//! 可以再拆成 `events/llm.rs` 与 `events/tool.rs`，消费者只按需引用。
 
-use crate::domain::event::Event;
+use crate::messaging::Event;
 use genai::chat::{ChatRequest, ChatResponse, ToolCall, ToolResponse};
 
 /// 用户输入事件，由 CLI 或上层入口发布给 agent。

@@ -2,8 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::domain::event::BoxError;
-use crate::domain::id::AgentStateId;
+use crate::messaging::{AgentStateId, BoxError};
 use async_trait::async_trait;
 use genai::chat::ChatMessage;
 

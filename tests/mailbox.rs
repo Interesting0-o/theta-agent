@@ -1,8 +1,9 @@
 use genai::chat::ChatMessage;
-use theta::core::dispatcher::Dispatcher;
+use theta::bootstrap;
 use theta::domain::agent::state::AgentState;
-use theta::domain::id::AgentStateId;
-use theta::service::mailbox::{AgentMailbox, StateTransition};
+use theta::messaging::AgentStateId;
+use theta::runtime::Dispatcher;
+use theta::service::mailbox::StateTransition;
 
 fn message_text(message: &ChatMessage) -> &str {
     message
@@ -13,8 +14,8 @@ fn message_text(message: &ChatMessage) -> &str {
 
 #[tokio::test]
 async fn concurrent_operations_on_same_state_are_serialized() {
-    let dispatcher = Dispatcher::new();
-    let mailbox = AgentMailbox::in_memory(dispatcher.publisher());
+    let dispatcher = Dispatcher::default();
+    let mailbox = bootstrap::in_memory_mailbox(dispatcher.publisher());
     let state_id = AgentStateId::new();
 
     let first = mailbox.execute(state_id, move |current| {
@@ -54,8 +55,8 @@ async fn concurrent_operations_on_same_state_are_serialized() {
 
 #[tokio::test]
 async fn different_states_use_independent_mailboxes() {
-    let dispatcher = Dispatcher::new();
-    let mailbox = AgentMailbox::in_memory(dispatcher.publisher());
+    let dispatcher = Dispatcher::default();
+    let mailbox = bootstrap::in_memory_mailbox(dispatcher.publisher());
     let first_state = AgentStateId::new();
     let second_state = AgentStateId::new();
 
@@ -96,8 +97,8 @@ async fn different_states_use_independent_mailboxes() {
 
 #[tokio::test]
 async fn failed_operation_does_not_commit_state() {
-    let dispatcher = Dispatcher::new();
-    let mailbox = AgentMailbox::in_memory(dispatcher.publisher());
+    let dispatcher = Dispatcher::default();
+    let mailbox = bootstrap::in_memory_mailbox(dispatcher.publisher());
     let state_id = AgentStateId::new();
 
     mailbox.create_state(state_id).await.unwrap();

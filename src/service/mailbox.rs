@@ -16,11 +16,8 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::config::config;
-use crate::core::dispatcher::EventPublisher;
 use crate::domain::agent::state::{AgentState, AgentStateError, AgentStateRepository};
-use crate::domain::event::{BoxError, EventEnvelope};
-use crate::domain::id::AgentStateId;
-use crate::infrastructure::in_memory_repo::InMemoryRepository;
+use crate::messaging::{AgentStateId, BoxError, EventEnvelope, Publisher};
 
 /// mailbox 关闭或提交校验失败。
 #[derive(Debug)]
@@ -113,7 +110,7 @@ struct MailboxCommand {
 
 struct MailboxShared {
     repo: Arc<dyn AgentStateRepository>,
-    publisher: EventPublisher,
+    publisher: Arc<dyn Publisher>,
     mailboxes: Mutex<HashMap<AgentStateId, mpsc::Sender<MailboxCommand>>>,
     capacity: usize,
 }
@@ -127,20 +124,15 @@ pub struct AgentMailbox {
 }
 
 impl AgentMailbox {
-    /// 使用内置内存仓储创建 mailbox，适合原型和测试。
-    pub fn in_memory(publisher: EventPublisher) -> Self {
-        Self::new(Arc::new(InMemoryRepository::new()), publisher)
-    }
-
     /// 使用指定仓储创建 mailbox。
-    pub fn new(repo: Arc<dyn AgentStateRepository>, publisher: EventPublisher) -> Self {
+    pub fn new(repo: Arc<dyn AgentStateRepository>, publisher: Arc<dyn Publisher>) -> Self {
         Self::with_capacity(repo, publisher, config().mailbox_queue_capacity)
     }
 
     /// 使用指定仓储和每个状态的队列容量创建 mailbox。
     pub fn with_capacity(
         repo: Arc<dyn AgentStateRepository>,
-        publisher: EventPublisher,
+        publisher: Arc<dyn Publisher>,
         capacity: usize,
     ) -> Self {
         Self {
@@ -225,12 +217,12 @@ async fn run_mailbox(
     state_id: AgentStateId,
     mut receiver: mpsc::Receiver<MailboxCommand>,
     repo: Arc<dyn AgentStateRepository>,
-    publisher: EventPublisher,
+    publisher: Arc<dyn Publisher>,
 ) {
     // Worker 守护队列
     while let Some(command) = receiver.recv().await {
         let MailboxCommand { operation, reply } = command;
-        let result = apply_command(state_id, operation, &repo, &publisher).await;
+        let result = apply_command(state_id, operation, &repo, publisher.as_ref()).await;
         let _ = reply.send(result);
     }
 }
@@ -239,7 +231,7 @@ async fn apply_command(
     state_id: AgentStateId,
     operation: StateOperation,
     repo: &Arc<dyn AgentStateRepository>,
-    publisher: &EventPublisher,
+    publisher: &dyn Publisher,
 ) -> Result<(), BoxError> {
     let current = repo.get(state_id).await?;
 

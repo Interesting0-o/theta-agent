@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use genai::chat::ChatMessage;
 use theta::domain::agent::state::{AgentState, AgentStateError, AgentStateRepository};
-use theta::domain::id::AgentStateId;
 use theta::infrastructure::in_memory_repo::InMemoryRepository;
+use theta::messaging::AgentStateId;
 
 fn state(state_id: AgentStateId) -> Arc<AgentState> {
     Arc::new(AgentState::new(state_id))

@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use crate::domain::event::{BoxError, EventEnvelope};
+use crate::messaging::{BoxError, EventEnvelope};
 
 /// 一条死信记录，保存消费失败的事件及原因。
 pub struct DeadLetter {

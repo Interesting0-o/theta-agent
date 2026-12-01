@@ -1,81 +1,36 @@
-use std::sync::{Arc, Mutex};
+mod common;
 
-use async_trait::async_trait;
-use genai::ModelIden;
-use genai::adapter::AdapterKind;
-use genai::chat::{
-    ChatRequest, ChatResponse, ChatRole, ContentPart, MessageContent, StopReason, ToolCall, Usage,
-};
-use serde_json::json;
-use theta::core::dispatcher::Dispatcher;
-use theta::domain::agent::events::{ContextEvent, LLMRequest, ToolCallRequest, UserInput};
-use theta::domain::event::{EventEnvelope, EventScope};
-use theta::domain::id::{AgentStateId, RunId};
-use theta::domain::llm::ChatModel;
-use theta::nodes::agent_actor::AgentActor;
-use theta::nodes::llm_node::LLMNode;
-use theta::nodes::tool_node::ToolNode;
-use theta::service::mailbox::AgentMailbox;
+use std::sync::Arc;
 
-struct ScriptedModel {
-    calls: Mutex<Vec<ChatRequest>>,
-}
-
-impl ScriptedModel {
-    fn new() -> Self {
-        Self {
-            calls: Mutex::new(Vec::new()),
-        }
-    }
-}
-
-#[async_trait]
-impl ChatModel for ScriptedModel {
-    async fn complete(&self, request: ChatRequest) -> genai::Result<ChatResponse> {
-        let mut calls = self.calls.lock().unwrap();
-        calls.push(request);
-        let turn = calls.len();
-
-        let content = if turn == 1 {
-            MessageContent::from_parts(vec![ContentPart::ToolCall(ToolCall {
-                call_id: "call_1".to_string(),
-                fn_name: "echo".to_string(),
-                fn_arguments: json!({ "text": "hi" }),
-                thought_signatures: None,
-            })])
-        } else {
-            MessageContent::from_text("done")
-        };
-        let stop_reason = if turn == 1 {
-            StopReason::ToolCall("tool_calls".to_string())
-        } else {
-            StopReason::Completed("stop".to_string())
-        };
-
-        Ok(ChatResponse {
-            content,
-            reasoning_content: None,
-            model_iden: ModelIden::new(AdapterKind::OpenAI, "test-model"),
-            provider_model_iden: ModelIden::new(AdapterKind::OpenAI, "test-model"),
-            stop_reason: Some(stop_reason),
-            usage: Usage::default(),
-            captured_raw_body: None,
-            response_id: Some(format!("resp_{turn}")),
-        })
-    }
-}
+use common::{MockServer, llm_config, text_response, tool_call_response};
+use theta::application::agent_actor::AgentActor;
+use theta::application::handlers::llm_request::LlmRequestHandler;
+use theta::application::handlers::tool_call::ToolCallHandler;
+use theta::bootstrap;
+use theta::domain::events::agent::{ContextEvent, LLMRequest, ToolCallRequest, UserInput};
+use theta::messaging::{AgentStateId, EventEnvelope, EventScope, RunId};
+use theta::runtime::Dispatcher;
+use theta::service::llm::LlmService;
 
 #[tokio::test]
 async fn second_request_replays_tool_call_and_result_without_loss() {
-    let dispatcher = Dispatcher::new();
-    let mailbox = AgentMailbox::in_memory(dispatcher.publisher());
-    let model = Arc::new(ScriptedModel::new());
+    let dispatcher = Dispatcher::default();
+    let mailbox = bootstrap::in_memory_mailbox(dispatcher.publisher());
     let scope = EventScope::new(AgentStateId::new(), RunId::new());
 
+    let server = MockServer::start(vec![
+        tool_call_response("call_1", "echo", r#"{"text":"hi"}"#),
+        text_response("done"),
+    ]);
+    let llm = LlmService::with_config(llm_config(server.base_url())).unwrap();
+
     dispatcher.subscribe::<ContextEvent, _>(AgentActor::new(mailbox.clone()));
+    dispatcher.subscribe::<LLMRequest, _>(LlmRequestHandler::new(
+        Arc::new(dispatcher.publisher()),
+        llm,
+    ));
     dispatcher
-        .subscribe::<LLMRequest, _>(LLMNode::with_model(dispatcher.publisher(), model.clone()));
-    dispatcher.subscribe::<ToolCallRequest, _>(ToolNode::new(dispatcher.publisher()));
+        .subscribe::<ToolCallRequest, _>(ToolCallHandler::new(Arc::new(dispatcher.publisher())));
 
     dispatcher
         .publish(EventEnvelope::new(
@@ -88,32 +43,27 @@ async fn second_request_replays_tool_call_and_result_without_loss() {
         .unwrap();
     dispatcher.flush().await;
 
-    {
-        let calls = model.calls.lock().unwrap();
-        assert_eq!(calls.len(), 2, "agent loop must issue a second request");
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2, "agent loop must issue a second request");
 
-        let second_input = &calls[1];
-        assert_eq!(second_input.messages.len(), 3);
-        assert_eq!(second_input.messages[0].role, ChatRole::User);
+    let second_input = &requests[1];
+    let messages = second_input["messages"].as_array().expect("messages array");
+    assert_eq!(messages.len(), 3);
+    assert_eq!(messages[0]["role"], "user");
 
-        let call = second_input.messages[1]
-            .content
-            .tool_calls()
-            .into_iter()
-            .next()
-            .expect("tool call must be replayed");
-        assert_eq!(call.call_id, "call_1");
-        assert_eq!(call.fn_arguments, json!({ "text": "hi" }));
+    let tool_calls = messages[1]["tool_calls"]
+        .as_array()
+        .expect("tool calls must be replayed");
+    let call = &tool_calls[0];
+    assert_eq!(call["id"], "call_1");
+    assert_eq!(call["function"]["name"], "echo");
+    assert_eq!(
+        call["function"]["arguments"].as_str(),
+        Some(r#"{"text":"hi"}"#)
+    );
 
-        assert_eq!(second_input.messages[2].role, ChatRole::Tool);
-        let result = second_input.messages[2]
-            .content
-            .tool_responses()
-            .into_iter()
-            .next()
-            .expect("tool result must be replayed");
-        assert_eq!(result.call_id, call.call_id);
-    }
+    assert_eq!(messages[2]["role"], "tool");
+    assert_eq!(messages[2]["tool_call_id"], "call_1");
 
     let state = mailbox
         .state(scope.state_id)
