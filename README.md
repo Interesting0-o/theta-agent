@@ -8,12 +8,12 @@
 
 - **事件信封**：业务事件外统一携带 `state_id`、`run_id`、`event_id`、`correlation_id`、`causation_id`、`sequence` 和时间戳。
 - **异步事件总线**：按事件 `TypeId` 路由；每个订阅者独立队列，慢消费者只背压自己；支持 `flush`、运行统计和有界死信队列。
-- **状态服务 mailbox**：`AgentMailbox` 封装 `AgentStateRepository`，按 `state_id` 串行执行状态变更，节点不直接操作仓储。
-- **单写者 AgentActor**：负责状态机与上下文组装，通过 mailbox 提交状态变更并驱动下游节点。
+- **状态服务 mailbox**：`AgentMailbox` 封装 `AgentStateRepository`，按 `state_id` 串行执行状态变更，应用组件不直接操作仓储。
+- **单写者 AgentActor**：负责状态机与上下文组装，通过 mailbox 提交状态变更并驱动下游处理器。
 - **统一入站事件**：`UserInput`、`LLMCompleted`、`ToolCallResponse` 统一为 `ContextEvent`，AgentActor 只保留一个订阅和一条有序事件流。
-- **无状态 LLMNode**：只消费 `LLMRequest`、调用模型并发布 `ContextEvent::LLMCompleted`，不保存会话历史。
-- **统一 LLM 接入**：会话、事件和工具直接使用 genai 类型；厂商协议、认证和端点由 `genai` 承担，theta 只保留薄 `ChatModel` 和工具配对校验。
-- **可拆分的输出节点**：`PrintWorker` 消费 `ContextEvent`，负责终端输出。
+- **无状态 LLM 请求处理器**：`LlmRequestHandler` 只消费 `LLMRequest`、通过 `LlmService` 调用模型并发布 `ContextEvent::LLMCompleted`，不保存会话历史。
+- **统一 LLM 接入**：会话、事件和工具直接使用 genai 类型；厂商协议、认证和端点由 `genai` 承担，`LlmService` 负责配置、上下文校验和模型调用。
+- **可拆分的输出适配器**：`PrintOutput` 消费 `ContextEvent`，负责终端输出。
 
 ## 当前事件流
 
@@ -22,9 +22,9 @@ Stdin
   -> ContextEvent::UserInput
   -> AgentActor          # 通过 mailbox 串行更新 AgentState，组装上下文
   -> LLMRequest
-  -> LLMNode             # 通过 genai 调用配置的 provider
+  -> LlmRequestHandler   # 通过 LlmService/genai 调用配置的 provider
   -> ContextEvent::LLMCompleted
-  -> PrintWorker         # 输出到终端
+  -> PrintOutput         # 输出到终端
 
 ContextEvent::ToolCallResponse -> AgentActor
 ```
@@ -63,19 +63,23 @@ cargo clippy --all-targets
 
 ```text
 src/
-  domain/            # 事件、信封、ID、消费者/生产者、Agent 状态与事件
-  core/              # Dispatcher、EventPublisher、死信队列
-  service/           # AgentMailbox：封装仓储，按 state_id 串行化状态写入
-  nodes/             # AgentActor、LLMNode、PrintWorker
-  infrastructure/    # 状态仓储与 genai 薄封装，仅 service/nodes 使用
-  bin/cli.rs         # CLI 入口
+  messaging/         # 事件契约、信封、ID、消费者/生产者、发布端口
+  domain/            # 具体领域事件、Agent 状态与不变量
+  runtime/           # Dispatcher、EventPublisher、投递任务、死信与统计
+  service/           # AgentMailbox 状态串行化、LlmService 模型调用
+  application/       # AgentActor、LLM/tool 事件处理器
+  adapters/          # stdin/stdout 等边缘适配器
+  infrastructure/    # 状态仓储等持久化实现
+  bootstrap.rs       # 装配层：读配置，构造运行时与服务
+  bin/cli.rs         # CLI 入口与组合根
 docs/                # 架构、ReAct、checkpoint、基础设施调研
-tests/               # 总线路由、mailbox、Actor、LLM 节点集成测试
+tests/               # 总线路由、mailbox、Actor、LLM 处理器与 LLM 服务集成测试
 ```
 
 ## 设计文档
 
 - [Coding Agent 架构设计](./docs/agent-architecture.md)
+- [Runtime 架构与演进](./docs/runtime-architecture.md)
 - [最小 ReAct Agent 与审核链路](./docs/minimal-react-agent.md)
 - [Checkpoint 与评估设计](./docs/checkpoint-evaluation.md)
 - [Command 系统设计](./docs/command-system.md)
@@ -90,7 +94,7 @@ tests/               # 总线路由、mailbox、Actor、LLM 节点集成测试
 - [x] 订阅者隔离、背压、死信队列
 - [x] Agent 状态仓储 CRUD 与内存实现
 - [x] AgentActor 单写者闭环
-- [x] 无状态 LLMNode 与独立输出节点
+- [x] 无状态 LLM 请求处理器与独立输出适配器
 - [x] 通过 genai 接入 OpenAI/Anthropic/Gemini/Ollama 等协议
 - [ ] 工具调用循环（`ToolCallRequested` / `ToolCallCompleted`）
 - [ ] SQLite 持久化、事件日志与 outbox

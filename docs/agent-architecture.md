@@ -75,7 +75,7 @@ LLM 节点本身不保存会话历史。它只根据请求中携带的上下文�
 - LLM 调用可以被记录、重放和替换；
 - 会话状态只存在于 Agent Actor 中。
 
-当前实现中，LLM 节点依赖薄 `ChatModel`，会话/事件直接使用 genai 的 `ChatMessage` / `ChatRequest` / `ChatResponse`；厂商协议、认证和端点由 genai 承担，节点仍然是无状态的。
+当前实现中，LLM 节点依赖 `LlmService`，由服务直接持有 genai client 并组合上下文校验；会话/事件直接使用 genai 的 `ChatMessage` / `ChatRequest` / `ChatResponse`，厂商协议、认证和端点由 genai 承担，节点仍然是无状态的。
 
 ### 2.3 工具分类：普通工具（能力工具）与编排工具
 
@@ -634,23 +634,47 @@ MCP 只承载能力工具。MCP 工具适配为同样的 `ToolDescriptor`（`bac
 ## 7. 建议的模块划分
 
 ```text
-src/domain/
-  event.rs          # Event、EventEnvelope、错误
-  agent.rs          # AgentState、AgentEvent、Effect、AgentActor trait
-  tool.rs           # ToolDescriptor、ToolCall、ToolResult
-  context.rs        # ContextState、LlmRequest、记忆抽象
-  command.rs        # Command trait（见 command-system.md）
+src/messaging/
+  event.rs          # Event、EventEnvelope、EventScope
+  id.rs             # EventId、AgentStateId、RunId
+  consumer.rs       # Consumer
+  producer.rs       # Producer
+  publisher.rs      # Publisher、PublishError
 
-src/core/
-  dispatcher.rs     # 已有事件分发
-  dead_letter.rs    # 已有死信队列
+src/runtime/
+  dispatcher.rs     # 事件分发与订阅管理
+  dead_letter.rs    # 死信队列
+  publisher.rs      # EventPublisher
+  subscriber.rs     # 投递与消费任务
+  stats.rs          # 统计与 RunReport
+
+src/domain/
+  agent/
+    state.rs        # AgentState
+    validator.rs    # 上下文结构校验
+  events/
+    agent.rs        # Agent 会话循环事件
+
+src/service/
+  mailbox.rs        # 按 state_id 串行化状态写入
+  llm.rs            # LLM 应用服务
+
+src/application/
+  agent_actor.rs    # Agent 状态机与上下文组装
+  handlers/
+    llm_request.rs  # LLM 请求处理器
+    tool_call.rs    # 工具调用处理器
+  # 以下为规划中的能力
   supervisor.rs     # agent 路由与生命周期
-  agent_runtime.rs  # AgentActor 状态机循环
   state_store.rs    # agent_states + agent_events + outbox 事务
   tool_registry.rs  # 工具注册与按 kind 分流
   tool_policy.rs    # 权限、审批、沙箱、命令执行限制
   mcp.rs            # MCP 连接与能力发现
   skill.rs          # skill manifest 与插件加载
+
+src/adapters/
+  input/stdin.rs    # 标准输入适配器
+  output/print.rs   # 终端输出适配器
 ```
 
 ## 8. 演进顺序

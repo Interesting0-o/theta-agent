@@ -8,7 +8,7 @@
 > 实现状态与待办：[LLM 层实现状态](./llm-implementation-status.md)
 >
 > **状态（2026-11-30）：历史设计，已被 genai 方案取代。**  
-> 本文描述的自研协议 Codec、ContextCompiler 和 ConversionReport 没有按原计划落地。当前实现直接使用 `genai 0.7.6` 的 `ChatMessage` / `ChatRequest` / `ChatResponse` 作为会话和事件模型，只保留 `ChatModel` 薄封装与 `ContextValidator`。保留本文用于记录当时的约束与取舍；当前实现请以 [LLM 层实现状态](./llm-implementation-status.md) 和 [D11](./open-decisions.md#d11-llm-协议层采用-genai--薄隔离)、[D12](./open-decisions.md#d12-会话与事件模型直接采用-genai-抽象) 为准。
+> 本文描述的自研协议 Codec、ContextCompiler 和 ConversionReport 没有按原计划落地。当前实现直接使用 `genai 0.7.6` 的 `ChatMessage` / `ChatRequest` / `ChatResponse` 作为会话和事件模型，LLM 接入由 `LlmService` 直接持有 genai client，并保留 `ContextValidator`。保留本文用于记录当时的约束与取舍；当前实现请以 [LLM 层实现状态](./llm-implementation-status.md) 和 [D11](./open-decisions.md#d11-llm-协议层采用-genai--薄隔离)、[D12](./open-decisions.md#d12-会话与事件模型直接采用-genai-抽象) 为准。
 
 ## 0. 当前实现（2026-11-30）
 
@@ -16,9 +16,9 @@
 AgentActor
   -> AgentState.context: Vec<genai::chat::ChatMessage>
   -> ChatRequest
-  -> ChatModel（domain/llm.rs 薄端口）
+  -> LlmService（service/llm.rs）
        - ContextValidator（domain/agent/validator.rs）
-       - GenaiModel（infrastructure/llm/genai.rs）
+       - genai client / provider / endpoint
   -> genai（厂商协议、认证、端点、流式）
   -> ChatResponse
 ```
@@ -28,7 +28,7 @@ AgentActor
 | 原设计 | 当前状态 |
 |---|---|
 | Canonical `ContextItem` IR | 删除；会话直接使用 `Vec<ChatMessage>` |
-| `LanguageModel` 端口 | 删除；保留薄 `ChatModel` seam |
+| `LanguageModel` 端口 | 删除；LLM 接入统一由 `LlmService` 承担 |
 | 每厂商手写 Codec | 由 genai adapter 承担 |
 | 共享 ContextCompiler | 删除；分组由 genai 消息结构自然表达，结构校验留在 `ContextValidator` |
 | Provider Profile 能力表 | genai 内部处理；theta 侧暂不维护 |
@@ -566,7 +566,7 @@ Agent
 
 ## 18. 最终方向
 
-> 注：以下为 2026-11-29 的历史结论。当前实现见第 0 节：ContextCompiler、厂商 Codec 和 ConversionReport 已由 `GenaiModel` + genai 取代。
+> 注：以下为 2026-11-29 的历史结论。当前实现见第 0 节：ContextCompiler、厂商 Codec 和 ConversionReport 已由 `LlmService` + genai 取代。
 
 推荐的最终形态不是“一个双向 Trait 加若干厂商实现”，而是：
 

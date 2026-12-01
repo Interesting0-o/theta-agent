@@ -287,7 +287,7 @@ registry.register(InitCommandHandler { ... })?;
 ## 5. 使用方式
 
 ```rust
-let dispatcher = Dispatcher::new();
+let dispatcher = Dispatcher::default();
 let ctx = CommandContext {
     dispatcher: dispatcher.clone(),
     working_dir: std::env::current_dir()?,
@@ -343,7 +343,7 @@ CLI 层负责：
 ## 8. 实现顺序
 
 1. `src/domain/command.rs`：`Command`、`CommandContext`、`CommandMeta`。
-2. `src/core/command_registry.rs`：`ErasedCommand`、`CommandAdapter`、`CommandRegistry`。
+2. `src/application/command_registry.rs`：`ErasedCommand`、`CommandAdapter`、`CommandRegistry`。
 3. 宏 crate：需要时重新引入，新增 `#[command]` 展开。
 4. `tests/commands.rs`：无参数命令、带参数命令、注册冲突、执行结果。
 5. CLI 接入和帮助信息。

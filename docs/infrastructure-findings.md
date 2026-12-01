@@ -23,7 +23,7 @@
 |---|---|
 | rustc / cargo | 1.98.1 |
 | edition | 2024 |
-| 事件系统 | `src/core/dispatcher.rs` + `src/core/dead_letter.rs`，已有 7 个测试 |
+| 事件系统 | `src/runtime/dispatcher.rs` + `src/runtime/dead_letter.rs`，已有 7 个测试 |
 | 领域抽象 | `Event` / `Consumer` / `Producer` |
 | LLM 依赖 | 当前 `genai 0.7.6`；调研时为 `edgequake-llm 0.10.10`（MSRV 1.95，edition 2021） |
 | 其他依赖 | `async-trait 0.1.92`、`dotenv 0.15.0`、`tokio 1.54.1` |
@@ -579,9 +579,9 @@ SELECT ... FROM event_outbox WHERE published_at_ms IS NULL ORDER BY rowid LIMIT 
 
 ### 本地源码 / 依赖
 
-- `src/core/dispatcher.rs`
-- `src/core/dead_letter.rs`
-- `src/domain/event.rs`
+- `src/runtime/dispatcher.rs`
+- `src/runtime/dead_letter.rs`
+- `src/messaging/event.rs`
 - `~/.cargo/registry/.../edgequake-llm-0.10.10/src/traits.rs`
 - `~/.cargo/registry/.../edgequake-llm-0.10.10/src/stream_tool_calls.rs`
 - `~/.cargo/registry/.../edgequake-llm-0.10.10/src/stream_tools.rs`

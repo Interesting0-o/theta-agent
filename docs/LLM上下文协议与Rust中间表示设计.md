@@ -28,7 +28,7 @@
 genai ChatMessage[]（会话事实来源）
     + ChatRequest / ChatResponse（事件）
     + ContextValidator（工具配对）
-    + ChatModel 薄封装（配置与测试 seam）
+    + LlmService（配置、校验与模型调用 seam）
 ```
 
 > 实际实现不再维护 `ContextItem` 或 `ProviderState`；genai 的 `ReasoningContent`、`ThoughtSignature` 和 `CustomPart` 已经覆盖当前需要的回放和未知内容场景。
@@ -270,7 +270,7 @@ Open Responses 是多提供商互操作规范，采用：
 ```text
 持久化格式：ContextItem[]
        │
-       ├── 同源编码：GenaiModel → genai 请求
+       ├── 同源编码：genai adapter → genai 请求
        │
        └── 业务投影：MessageView／ContentBlock → Service／Agent
 ```
@@ -618,16 +618,16 @@ pub trait LanguageModel: Send + Sync {
 AgentActor
   -> AgentState.context: Vec<ChatMessage>
   -> ChatRequest
-  -> ChatModel（薄封装）
+  -> LlmService
        - ContextValidator 校验工具配对
-       - GenaiModel 注入 client / provider / endpoint
+       - 配置 client / provider / endpoint
   -> genai（厂商协议、认证、端点、流式）
   -> ChatResponse
 ```
 
 保留的设计约束：
 
-- Domain／Application 不依赖具体厂商 wire type；它们只依赖 genai 的中立模型。
+- Domain 不依赖具体厂商 wire type；它只依赖 genai 的中立模型。LLM client 与配置集中在 `LlmService`。
 - genai 的 adapter／wire 细节仍然不能泄漏到 Agent 编排。
 - 流式能力应作为独立方法增量加入，当前只有非流式 `complete`。
 - genai 的 serde 结构暂时直接用于持久化；上 SQLite 前需要明确 DTO 或迁移策略。
@@ -691,39 +691,39 @@ OpenAI 产生的 replay_state
 推荐目录职责（当前实现）：
 
 ```text
+messaging/
+  event.rs              // Event / EventEnvelope / EventScope
+  id.rs                 // EventId / AgentStateId / RunId
+  consumer.rs           // Consumer
+  producer.rs           // Producer
+  publisher.rs          // Publisher / PublishError
+
 domain/
-  llm.rs                // ChatModel 薄端口
   agent/
     state.rs            // AgentState.context: Vec<ChatMessage>
-    events.rs           // ChatRequest / ChatResponse / ToolCall / ToolResponse
     validator.rs        // 工具配对与未完成事务校验
-  event.rs
-  id.rs
-  consumer.rs
-  producer.rs
+  events.rs             // 具体事件目录入口
+  events/
+    agent.rs            // ChatRequest / ChatResponse / ToolCall / ToolResponse
 
-application/
-  services/
-    agent_runner.rs     // 工具闭环、审批、重试、上下文裁剪
-  views/
-    message_view.rs     // 可选的业务视图
+service/
+  llm.rs                // LlmService：genai client、校验、调用与后续超时/重试策略
+  mailbox.rs            // AgentMailbox：状态写入串行化
 
 infrastructure/
-  llm/
-    genai.rs            // GenaiModel 配置与 genai client
+  in_memory_repo.rs     // AgentStateRepository 内存实现
 ```
 
 依赖方向：
 
 ```text
 Agent 编排
-   -> AgentActor / LLMNode
-      -> ChatModel（genai ChatRequest / ChatResponse）
-         -> GenaiModel
-            -> genai（厂商 adapter / client）
+   -> AgentActor / LlmRequestHandler
+      -> LlmService（genai client、校验与模型策略）
+         -> genai（厂商 adapter / client）
 ```
 
-`ChatMessage` / `ChatRequest` / `ChatResponse` 作为会话和事件模型可以进入 `domain/agent`；genai 的 client、adapter 配置和具体厂商 wire 类型仍然只能出现在 Infrastructure。
+`ChatMessage` / `ChatRequest` / `ChatResponse` 作为会话和事件模型可以进入 `domain/agent`；genai client、adapter 配置和具体厂商 wire 类型集中在 `service/llm.rs`。
 
 ### 10.1 Service 与 Adapter 的职责边界
 
@@ -731,7 +731,8 @@ Agent 编排
 |---|---|---|
 | AgentState / Events | 会话顺序、工具配对、事件因果 | 厂商 JSON 字段和 transport 配置 |
 | Application Service | Agent Loop、工具执行、审批、重试、裁剪 | `tool_use`／`functionCall` 等协议判断 |
-| ChatModel / GenaiModel | 配置注入、模型调用、测试替换 | 业务工具执行和 Agent 策略 |
+| LlmService | 配置注入、上下文校验、模型调用、超时/重试策略 | 厂商协议判断和 wire 字段 |
+| genai adapter | 厂商协议、模型调用 | 业务工具执行和 Agent 策略 |
 | genai | 厂商协议、网络、认证、限流、流式 | 业务上下文持久化 |
 | Agent 编排 | 任务规划、节点跳转、人工介入 | 直接读取厂商 wire 响应 |
 
