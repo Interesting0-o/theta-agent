@@ -1,6 +1,6 @@
 # 待决策清单
 
-状态：未决，2026-11-14。  
+状态：部分已决，2026-12-01。  
 相关文档：[基础设施调研结论](./infrastructure-findings.md)、[Coding Agent 架构设计](./agent-architecture.md)。
 
 本文只记录**尚未拍板**的内容。每条包含背景、选项、当前倾向（未定）、决定前需要的信息和影响面。  
@@ -12,7 +12,7 @@
 
 | ID | 决策 | 优先级 | 当前倾向（未定） | 主要影响 |
 |---|---|---|---|---|
-| D1 | 事件模型：枚举 / topic / Supervisor | P0 | 单一 `AgentEvent` 枚举 | `core/dispatcher.rs`、所有消费者 |
+| D1 | 事件模型：枚举 / topic / Supervisor | P0 | 单一 `AgentEvent` 枚举 | `runtime/dispatcher.rs`、所有消费者 |
 | D2 | 持久化选型：sqlx / rusqlite | P0 | sqlx 0.9 + SQLite | StateStore、迁移、测试 |
 | D3 | Checkpoint 范围 | P1 | 第一版只做 agent state | 恢复流程、schema |
 | D4 | MCP 范围 | P1 | 只做 client | MCP 模块、ToolRegistry |
@@ -22,8 +22,9 @@
 | D8 | `rmcp` 版本 | P1 | 3.10.0，先 spike | MCP 兼容性 |
 | D9 | Workspace 快照方式 | P1 | 临时 index + `write-tree` | Checkpoint、评估 |
 | D10 | 审批策略细则 | P1 | 只读允许、写/命令询问 | 安全、CLI、非交互模式 |
-| D11 | LLM 协议层：自研 vs genai | P0 | genai 0.7.6 + 薄隔离 | `Cargo.toml`、`infrastructure/llm`、配置文档 |
-| D12 | 会话/事件模型：自研 IR vs genai 抽象 | P0 | 直接采用 genai 类型 | `domain/agent`、`nodes`、`tests` |
+| D11 | LLM 协议层：自研 vs genai | P0 | genai 0.7.6 + 薄隔离 | `Cargo.toml`、`service/llm.rs`、配置文档 |
+| D12 | 会话/事件模型：自研 IR vs genai 抽象 | P0 | 直接采用 genai 类型（D13 部分反转） | `domain/agent`、`application/`、`tests` |
+| D13 | 领域会话 IR：genai 类型 vs 自有 IR | P0 | 自有会话 IR，持久化前落地 | `domain`、`service/llm`、`infrastructure/genai`、事件与持久化 |
 
 优先级含义：
 
@@ -57,8 +58,8 @@
 
 ### 影响面
 
-- `src/core/dispatcher.rs` 的订阅表结构
-- `src/domain/event.rs` 的 trait 设计
+- `src/runtime/dispatcher.rs` 的订阅表结构
+- `src/messaging/event.rs` 的 trait 设计
 - 所有 `Consumer` 实现
 - `event_outbox.kind` 的取值约定
 
@@ -443,8 +444,8 @@ D3（Checkpoint 范围）
 - 理由：协议覆盖广（OpenAI/Anthropic/Gemini/Ollama/DeepSeek 等）、维护活跃、减少自研；不以“已被充分证明是最稳定的生产基础设施”为依据。
 - 备选：继续自研完整协议层（维护成本高、厂商差异长尾）；仅替换 OpenAI 传输层（无法解决多厂商）。
 - 风险与兜底：genai < 1.0，升级可能有破坏性变更；精确 pin `=0.7.6`，领域层和持久化不直接依赖 genai 的 serde 结构，升级前用映射测试和录制回放验证。
-- 影响：`Cargo.toml`、`src/infrastructure/llm/`、`src/bin/cli.rs`、README 配置说明。
-- 后续：补真实 provider 的录制回放测试；需要流式时在 `ChatModel` 上增加独立方法，不把流式细节带进会话状态。
+- 影响：`Cargo.toml`、`src/service/llm.rs`、`src/bin/cli.rs`、README 配置说明。
+- 后续：补真实 provider 的录制回放测试；需要流式时在 `LlmService` 上增加独立方法，不把流式细节带进会话状态。
 - 后续（2026-11-30）：D12 已进一步删除 Canonical Context 和 `LanguageModel`，直接采用 genai 类型。
 
 ### D12: 会话与事件模型直接采用 genai 抽象
@@ -455,5 +456,40 @@ D3（Checkpoint 范围）
 - 理由：genai 的中立模型已经覆盖会话、工具、reasoning 和 custom part 需求；继续维护第二套 IR 只增加映射和同步成本，当前阶段不需要多 SDK 或独立持久化格式。
 - 备选：保留 Canonical IR 作为长期存档格式（多一层映射和版本管理）；只替换传输层（这次已验证映射层本身也没有足够价值）。
 - 风险与兜底：genai 类型进入状态、事件和持久化，pre-1.0 升级会影响全局；精确 pin，升级前跑集成与录制回放测试，上 SQLite 前决定 DTO 或接受迁移。
-- 影响：`src/domain/agent/`、`src/nodes/`、`src/infrastructure/llm/`、`tests/`、文档。
+- 影响：`src/domain/agent/`、`src/application/`、`src/service/llm.rs`、`tests/`、文档。
 - 后续：补流式端口；决定持久化格式；补真实 provider 验收。
+- 后续（本轮）：进一步删除 `ChatModel` trait 和 `GenaiModel` 适配器，`LlmService` 直接持有 genai client；测试通过 `LlmService::with_config` 注入独立配置和 mock 端点。
+- 后续（2026-12-01）：D13 部分反转本条中“genai 类型进入状态/事件”的决定；genai 仍作为适配器，但持久化会话和事件应使用 theta 自有 IR。
+
+### D13: 领域会话 IR 自有化，genai 仅作适配器
+
+- 日期：2026-12-01
+- 状态：accepted（方向已定，实现按触发条件落地）
+- 决定：在 domain 定义自己的会话消息、工具调用和工具结果 IR；`LlmService` 继续持有 genai `Client`，但在 domain 类型与 genai 类型之间转换；`infrastructure/genai` 成为全项目唯一 import `genai::chat` 的地方；状态、事件和 `ContextValidator` 使用 domain 类型。
+- 理由：
+  - genai 的 `ChatRequest` / `ChatResponse` 是厂商字段并集，不是领域模型：`previous_response_id` / `store`、`ToolCall.thought_signatures`、`ToolResponse.fn_name`、`reasoning_content`、`ContentPart::Custom` / `Binary`、`model_iden`、`usage`、`captured_raw_body`、`response_id` 等字段都服务于适配器输入/输出。
+  - 当前 `AgentState.context: Vec<ChatMessage>` 把 genai 扩散到事件、AgentActor、ContextValidator；事件系统只是放大器，不是根因。
+  - `ToolResponse.content: String` 无法表达“工具执行失败”，而失败/超时/审批拒绝是 theta 的一等语义。
+  - 持久化一旦按 genai serde 落盘，后续替换 provider 或升级 genai 的成本会很高。
+- 备选：
+  - A. 继续把 genai 当共享内核：原型期可接受，但持久化后锁定；必须明确记录为临时决策。
+  - C. 对 genai 类型做 newtype：不推荐；仍暴露 genai API，付出映射成本但没获得解耦。
+- 边界：
+  - `domain/conversation`（或等价模块）：`Message`、`Role`、`ContentPart`、`ToolCall`、`ToolResult`；`provider_meta` 用 opaque 结构承载厂商私有字段。
+  - `service/llm`：输入/输出使用 domain 类型，内部仍使用 genai。
+  - `infrastructure/genai`：唯一引用 `genai::chat` 的模块，负责 `to_genai` / `from_genai`。
+  - 事件：携带 domain 类型，不再直接携带 `ChatRequest` / `ChatResponse` / `ToolCall` / `ToolResponse`。
+  - `ContextValidator`：基于 domain 类型校验工具配对和未完成事务。
+- 触发条件（任一满足即先做 D13）：
+  - SQLite / checkpoint / 事件日志开始落地；
+  - 需要替换 genai 或接入非 genai provider；
+  - 需要持久化 provider-specific replay 字段；
+  - 工具失败/超时/审批拒绝需要一等语义。
+- 当前优先级：先补 `ToolResult` 的 success/error 语义（可独立完成）；完整 domain IR 在持久化之前完成。
+- 风险与兜底：
+  - 映射面比 `thought_signatures` 大：reasoning、custom/binary、message options、usage、stop reason、response id、流式增量都要明确“持久化 / 透传 / 丢弃”。
+  - provider 私有字段不要硬塞进 domain 语义，用 opaque `provider_meta` 或 side-table。
+  - domain IR 需要稳定的 serde 表示和版本策略。
+  - 加 CI 检查：`src/domain` 中不允许出现 `genai::`。
+- 影响：`src/domain/agent/state.rs`、`src/domain/events/agent.rs`、`src/domain/agent/validator.rs`、`src/service/llm.rs`、`src/infrastructure/`、`tests/`、`docs/llm-implementation-status.md`、`docs/runtime-architecture.md`。
+- 后续：定义最小 domain conversation IR；实现 genai adapter 映射；迁移状态/事件/validator；加 CI 扫描；再进入持久化。
