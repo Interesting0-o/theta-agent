@@ -10,10 +10,13 @@
 - **异步事件总线**：按事件 `TypeId` 路由；每个订阅者独立队列，慢消费者只背压自己；支持 `flush`、运行统计和有界死信队列。
 - **状态服务 mailbox**：`AgentMailbox` 封装 `AgentStateRepository`，按 `state_id` 串行执行状态变更，应用组件不直接操作仓储。
 - **单写者 AgentActor**：负责状态机与上下文组装，通过 mailbox 提交状态变更并驱动下游处理器。
-- **统一入站事件**：`UserInput`、`LLMCompleted`、`ToolCallResponse` 统一为 `ContextEvent`，AgentActor 只保留一个订阅和一条有序事件流。
+- **统一入站事件**：`UserInput`、LLM 完成/失败、工具结果/失败统一为 `ContextEvent`，AgentActor 只保留一个订阅和一条有序事件流。
 - **无状态 LLM 请求处理器**：`LlmRequestHandler` 只消费 `LLMRequest`、通过 `LlmService` 调用模型并发布 `ContextEvent::LLMCompleted`，不保存会话历史。
-- **统一 LLM 接入**：会话、事件和工具直接使用 genai 类型；厂商协议、认证和端点由 `genai` 承担，`LlmService` 负责配置、上下文校验和模型调用。
+- **effect 失败回传**：LLM 失败发布 `LLMFailed`，工具失败发布 `ToolCallFailed`；失败作为结果回到 Agent 和输出适配器，不只进入死信队列。
+- **domain 会话 IR**：消息、内容块、工具调用/结果、请求/响应使用 theta 自有类型；genai 只作为厂商适配器，映射集中在 `infrastructure/genai.rs`。
+- **统一 LLM 接入**：`LlmService` 负责配置、上下文校验和模型调用；厂商协议、认证和端点仍由 `genai` 承担。
 - **可拆分的输出适配器**：`PrintOutput` 消费 `ContextEvent`，负责终端输出。
+- **应用生命周期**：`TaskGroup` 统一登记、取消和 join 后台任务；`App` 负责装配、驱动 Producer 与关闭运行时。
 
 ## 当前事件流
 
@@ -23,13 +26,15 @@ Stdin
   -> AgentActor          # 通过 mailbox 串行更新 AgentState，组装上下文
   -> LLMRequest
   -> LlmRequestHandler   # 通过 LlmService/genai 调用配置的 provider
-  -> ContextEvent::LLMCompleted
-  -> PrintOutput         # 输出到终端
+  -> ContextEvent::LLMCompleted | ContextEvent::LLMFailed
+  -> AgentActor / PrintOutput
 
-ContextEvent::ToolCallResponse -> AgentActor
+ContextEvent::ToolCallResponse | ContextEvent::ToolCallFailed -> AgentActor
 ```
 
 事件总线只传递“发生了什么”；`AgentState` 只由 AgentActor 通过 mailbox 写入。
+LLM 失败不自动重试，也不修改上下文；工具失败会转换成失败观测，让下一轮 LLM
+调用能看到完整配对的工具结果。
 
 ## 快速开始
 
@@ -64,16 +69,17 @@ cargo clippy --all-targets
 ```text
 src/
   messaging/         # 事件契约、信封、ID、消费者/生产者、发布端口
-  domain/            # 具体领域事件、Agent 状态与不变量
-  runtime/           # Dispatcher、EventPublisher、投递任务、死信与统计
+  domain/            # 会话 IR、具体领域事件、Agent 状态与不变量
+  runtime/           # Dispatcher、EventPublisher、TaskGroup、死信与统计
   service/           # AgentMailbox 状态串行化、LlmService 模型调用
   application/       # AgentActor、LLM/tool 事件处理器
   adapters/          # stdin/stdout 等边缘适配器
-  infrastructure/    # 状态仓储等持久化实现
+  infrastructure/    # 状态仓储、genai 双向映射
   bootstrap.rs       # 装配层：读配置，构造运行时与服务
-  bin/cli.rs         # CLI 入口与组合根
+  app.rs             # App 生命周期：装配、驱动 Producer、关闭任务
+  bin/cli.rs         # CLI 入口
 docs/                # 架构、ReAct、checkpoint、基础设施调研
-tests/               # 总线路由、mailbox、Actor、LLM 处理器与 LLM 服务集成测试
+tests/               # 总线、mailbox、Actor、effect 失败、TaskGroup、IR 映射与 LLM 集成测试
 ```
 
 ## 设计文档
@@ -96,7 +102,10 @@ tests/               # 总线路由、mailbox、Actor、LLM 处理器与 LLM 服
 - [x] AgentActor 单写者闭环
 - [x] 无状态 LLM 请求处理器与独立输出适配器
 - [x] 通过 genai 接入 OpenAI/Anthropic/Gemini/Ollama 等协议
-- [ ] 工具调用循环（`ToolCallRequested` / `ToolCallCompleted`）
+- [x] effect 失败事件（`LLMFailed` / `ToolCallFailed`）
+- [x] TaskGroup 与 App 生命周期
+- [x] domain 会话 IR 与 genai 双向映射
+- [ ] 真实工具执行循环（`ToolCallRequested` / `ToolCallCompleted`）
 - [ ] SQLite 持久化、事件日志与 outbox
 - [ ] 流式输出
 - [ ] Checkpoint 与恢复

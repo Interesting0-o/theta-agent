@@ -23,12 +23,13 @@ use std::sync::{Arc, RwLock};
 
 use tokio::sync::{Notify, mpsc};
 
-use crate::messaging::{Consumer, Event, EventEnvelope, EventError, Producer, PublishError};
+use crate::messaging::{Consumer, Event, EventEnvelope, EventError, PublishError};
 
 use super::dead_letter::{DeadLetter, DeadLetterQueue};
 use super::publisher::EventPublisher;
-use super::stats::{DispatchStats, Metrics, RunReport};
+use super::stats::{DispatchStats, Metrics};
 use super::subscriber::{Subscriber, run_forwarder, run_subscriber};
+use super::task_group::{TaskGroup, TaskGroupReport};
 
 /// 所有 `Dispatcher` clone 与后台任务共享的状态。
 pub(crate) struct Shared {
@@ -85,6 +86,8 @@ pub struct Dispatcher {
     publisher: EventPublisher,
     /// 订阅表、统计、死信等共享状态。
     shared: Arc<Shared>,
+    /// worker、订阅者和转发任务的生命周期。
+    tasks: TaskGroup,
 }
 
 impl Default for Dispatcher {
@@ -115,14 +118,36 @@ impl Dispatcher {
         subscriber_capacity: usize,
         dead_letter_capacity: usize,
     ) -> Self {
+        Self::with_task_group(
+            queue_capacity,
+            subscriber_capacity,
+            dead_letter_capacity,
+            TaskGroup::new(),
+        )
+    }
+
+    /// 使用外部任务组创建分发器，便于生命周期 owner 统一关闭所有任务。
+    pub fn with_task_group(
+        queue_capacity: usize,
+        subscriber_capacity: usize,
+        dead_letter_capacity: usize,
+        tasks: TaskGroup,
+    ) -> Self {
         let (tx, rx) = mpsc::channel(queue_capacity.max(1));
         let shared = Arc::new(Shared::new(
             subscriber_capacity.max(1),
             dead_letter_capacity.max(1),
         ));
-        tokio::spawn(run_worker(rx, Arc::clone(&shared)));
+        tasks.spawn(
+            "runtime.dispatcher.worker",
+            run_worker(rx, Arc::clone(&shared)),
+        );
         let publisher = EventPublisher::new(tx, Arc::clone(&shared));
-        Self { publisher, shared }
+        Self {
+            publisher,
+            shared,
+            tasks,
+        }
     }
 
     /// 注册一个消费者并启动其专属消费任务。
@@ -143,12 +168,14 @@ impl Dispatcher {
         let (tx, rx) = mpsc::channel(self.shared.subscriber_capacity);
         let (delivery_tx, delivery_rx) = mpsc::unbounded_channel();
         let shared = Arc::downgrade(&self.shared);
-        tokio::spawn(run_subscriber::<E, C>(
-            Arc::new(consumer),
-            rx,
-            shared.clone(),
-        ));
-        tokio::spawn(run_forwarder(delivery_rx, tx, shared, name));
+        self.tasks.spawn(
+            "runtime.subscriber",
+            run_subscriber::<E, C>(Arc::new(consumer), rx, shared.clone()),
+        );
+        self.tasks.spawn(
+            "runtime.forwarder",
+            run_forwarder(delivery_rx, tx, shared, name),
+        );
 
         let mut subscribers = self
             .shared
@@ -212,61 +239,16 @@ impl Dispatcher {
         &self.shared.dead_letters
     }
 
-    /// 在独立任务中拉取生产者事件并发布，生产结束后等待队列排空。
-    ///
-    /// 返回的 `JoinHandle` 需要 `await` 两次：外层表示任务是否 panic，
-    /// 内层是生产者结果。调用方可以继续做别的事，最后再等待 handle。
-    ///
-    /// 返回的统计是本次调用期间的增量，不包含调用前已经处理的事件。
-    ///
-    /// 生产者如果是阻塞实现（例如同步读取 stdin），应在 `next` 内部使用
-    /// `tokio::task::spawn_blocking`，否则会占住 runtime 工作线程。
-    pub fn run<P>(&self, producer: P) -> tokio::task::JoinHandle<Result<RunReport, EventError>>
-    where
-        P: Producer + 'static,
-    {
-        let dispatcher = self.clone();
-        let before = self.stats();
-        tokio::spawn(async move { dispatcher.drive_producer(producer, before).await })
+    /// 获取与分发器共享的任务组。
+    pub fn tasks(&self) -> TaskGroup {
+        self.tasks.clone()
     }
 
-    async fn drive_producer<P: Producer>(
-        &self,
-        mut producer: P,
-        before: DispatchStats,
-    ) -> Result<RunReport, EventError> {
-        // 用调用 run 时的快照做差值，避免后台任务启动前的其他事件混入统计。
-        let mut events = 0;
-
-        loop {
-            let next = match producer.next().await {
-                Ok(next) => next,
-                Err(source) => {
-                    return Err(EventError::Producer {
-                        producer: producer.name(),
-                        source,
-                    });
-                }
-            };
-
-            let Some(event) = next else {
-                break;
-            };
-
-            self.publish_shared(event)
-                .await
-                .map_err(|_| EventError::BusClosed)?;
-            events += 1;
-        }
-
-        self.flush().await;
-        let after = self.stats();
-
-        Ok(RunReport {
-            events,
-            delivered: after.delivered.saturating_sub(before.delivered),
-            dead_lettered: after.dead_lettered.saturating_sub(before.dead_lettered),
-        })
+    /// 取消并等待分发器登记的后台任务。
+    ///
+    /// 如果任务组与 mailbox 等组件共享，这些任务也会一起停止。
+    pub async fn shutdown(&self) -> TaskGroupReport {
+        self.tasks.cancel_and_join().await
     }
 }
 

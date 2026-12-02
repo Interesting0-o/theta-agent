@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use genai::chat::ChatMessage;
 use theta::domain::agent::state::{AgentState, AgentStateError, AgentStateRepository};
+use theta::domain::conversation::Message;
 use theta::infrastructure::in_memory_repo::InMemoryRepository;
 use theta::messaging::AgentStateId;
 
@@ -45,7 +45,7 @@ async fn update_replaces_existing_state() {
     repo.create(state(state_id)).await.unwrap();
 
     let mut updated = AgentState::new(state_id);
-    updated.context.push(ChatMessage::user("hello"));
+    updated.context.push(Message::user("hello"));
     repo.update(Arc::new(updated)).await.unwrap();
 
     let loaded = repo.get(state_id).await.unwrap().unwrap();

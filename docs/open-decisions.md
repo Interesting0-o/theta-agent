@@ -24,7 +24,7 @@
 | D10 | 审批策略细则 | P1 | 只读允许、写/命令询问 | 安全、CLI、非交互模式 |
 | D11 | LLM 协议层：自研 vs genai | P0 | genai 0.7.6 + 薄隔离 | `Cargo.toml`、`service/llm.rs`、配置文档 |
 | D12 | 会话/事件模型：自研 IR vs genai 抽象 | P0 | 直接采用 genai 类型（D13 部分反转） | `domain/agent`、`application/`、`tests` |
-| D13 | 领域会话 IR：genai 类型 vs 自有 IR | P0 | 自有会话 IR，持久化前落地 | `domain`、`service/llm`、`infrastructure/genai`、事件与持久化 |
+| D13 | 领域会话 IR：genai 类型 vs 自有 IR | P0 | 已落地自有会话 IR，genai 仅作适配器 | `domain`、`service/llm`、`infrastructure/genai`、事件与持久化 |
 
 优先级含义：
 
@@ -460,11 +460,12 @@ D3（Checkpoint 范围）
 - 后续：补流式端口；决定持久化格式；补真实 provider 验收。
 - 后续（本轮）：进一步删除 `ChatModel` trait 和 `GenaiModel` 适配器，`LlmService` 直接持有 genai client；测试通过 `LlmService::with_config` 注入独立配置和 mock 端点。
 - 后续（2026-12-01）：D13 部分反转本条中“genai 类型进入状态/事件”的决定；genai 仍作为适配器，但持久化会话和事件应使用 theta 自有 IR。
+- 后续（2026-12-02）：D13 已落地；`AgentState.context` 与事件不再使用 genai 类型。
 
 ### D13: 领域会话 IR 自有化，genai 仅作适配器
 
 - 日期：2026-12-01
-- 状态：accepted（方向已定，实现按触发条件落地）
+- 状态：accepted（已落地，2026-12-02）
 - 决定：在 domain 定义自己的会话消息、工具调用和工具结果 IR；`LlmService` 继续持有 genai `Client`，但在 domain 类型与 genai 类型之间转换；`infrastructure/genai` 成为全项目唯一 import `genai::chat` 的地方；状态、事件和 `ContextValidator` 使用 domain 类型。
 - 理由：
   - genai 的 `ChatRequest` / `ChatResponse` 是厂商字段并集，不是领域模型：`previous_response_id` / `store`、`ToolCall.thought_signatures`、`ToolResponse.fn_name`、`reasoning_content`、`ContentPart::Custom` / `Binary`、`model_iden`、`usage`、`captured_raw_body`、`response_id` 等字段都服务于适配器输入/输出。
@@ -485,11 +486,12 @@ D3（Checkpoint 范围）
   - 需要替换 genai 或接入非 genai provider；
   - 需要持久化 provider-specific replay 字段；
   - 工具失败/超时/审批拒绝需要一等语义。
-- 当前优先级：先补 `ToolResult` 的 success/error 语义（可独立完成）；完整 domain IR 在持久化之前完成。
+- 当前优先级：已完成；domain IR 位于 `src/domain/conversation.rs`，映射位于 `src/infrastructure/genai.rs`，并增加了 domain 边界测试。
 - 风险与兜底：
   - 映射面比 `thought_signatures` 大：reasoning、custom/binary、message options、usage、stop reason、response id、流式增量都要明确“持久化 / 透传 / 丢弃”。
   - provider 私有字段不要硬塞进 domain 语义，用 opaque `provider_meta` 或 side-table。
   - domain IR 需要稳定的 serde 表示和版本策略。
   - 加 CI 检查：`src/domain` 中不允许出现 `genai::`。
 - 影响：`src/domain/agent/state.rs`、`src/domain/events/agent.rs`、`src/domain/agent/validator.rs`、`src/service/llm.rs`、`src/infrastructure/`、`tests/`、`docs/llm-implementation-status.md`、`docs/runtime-architecture.md`。
-- 后续：定义最小 domain conversation IR；实现 genai adapter 映射；迁移状态/事件/validator；加 CI 扫描；再进入持久化。
+- 实现（2026-12-02）：`domain/conversation.rs` 定义 `Message` / `ContentPart` / `ToolCall` / `ToolResult` / `ChatRequest` / `ChatResponse` 等类型；`infrastructure/genai.rs` 负责双向映射；`ToolResult.status` 表达成功/失败；domain 边界由 `tests/domain_boundary.rs` 守护。
+- 后续：进入 SQLite/checkpoint 前补 IR schema 版本与迁移策略；真实 provider 录制回放仍待补。

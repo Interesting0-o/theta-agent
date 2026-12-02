@@ -7,8 +7,10 @@ pub mod dispatcher;
 pub mod publisher;
 pub mod stats;
 pub mod subscriber;
+pub mod task_group;
 
 pub use dead_letter::{DeadLetter, DeadLetterQueue};
 pub use dispatcher::Dispatcher;
 pub use publisher::EventPublisher;
-pub use stats::{DispatchStats, RunReport};
+pub use stats::DispatchStats;
+pub use task_group::{TaskGroup, TaskGroupReport, TaskPanic};

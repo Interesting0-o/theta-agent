@@ -6,7 +6,7 @@ use super::event::{BoxError, EventEnvelope};
 
 /// 事件生产者。
 ///
-/// 由 [`crate::runtime::Dispatcher::run`] 在独立任务中循环拉取驱动。
+/// 由 [`crate::app::App::run`] 循环拉取驱动。
 /// 返回 `Ok(None)` 表示生产结束；返回 `Err` 会终止 `run`，
 /// 但已经发布的事件仍会继续被消费。
 ///

@@ -3,12 +3,13 @@
 use std::sync::Arc;
 
 use crate::domain::agent::state::AgentState;
+use crate::domain::conversation::{ChatRequest, ChatResponse, Message, ToolCall, ToolResult};
 use crate::domain::events::agent::{
-    ContextEvent, LLMCompleted, LLMRequest, ToolCallRequest, ToolCallResponse, UserInput,
+    ContextEvent, LLMCompleted, LLMFailed, LLMRequest, ToolCallFailed, ToolCallRequest,
+    ToolCallResponse, UserInput,
 };
 use crate::messaging::{BoxError, Consumer, EventEnvelope};
 use crate::service::mailbox::{AgentMailbox, AgentMailboxError, StateTransition};
-use genai::chat::{ChatMessage, ChatRequest, ChatResponse, ToolCall};
 
 /// Agent 状态机与上下文组装点。
 ///
@@ -45,7 +46,7 @@ impl AgentActor {
                 let mut state = current
                     .cloned()
                     .unwrap_or_else(|| AgentState::new(state_id));
-                state.context.push(ChatMessage::user(event.input.clone()));
+                state.context.push(Message::user(event.input.clone()));
 
                 let request = envelope.reply(Self::build_llm_request(&state));
                 Ok(StateTransition::new(state).with_effect(request))
@@ -71,14 +72,14 @@ impl AgentActor {
                     content,
                     reasoning_content,
                     ..
-                } = event.response;
+                } = *event.response;
                 let calls: Vec<ToolCall> = content.tool_calls().into_iter().cloned().collect();
                 let contains_reasoning = content.contains_reasoning_content();
-                let mut assistant = ChatMessage::assistant(content);
+                let mut assistant = Message::assistant(content);
                 if !contains_reasoning {
                     assistant = assistant.with_reasoning_content(reasoning_content);
                 }
-                if !assistant.content.parts().is_empty() {
+                if !assistant.content.is_empty() {
                     state.context.push(assistant);
                 }
 
@@ -87,6 +88,48 @@ impl AgentActor {
                     transition = transition.with_effect(envelope.reply(ToolCallRequest { calls }));
                 }
                 Ok(transition)
+            })
+            .await
+    }
+
+    async fn handle_llm_failed(
+        &self,
+        event: LLMFailed,
+        envelope: &EventEnvelope,
+    ) -> Result<(), BoxError> {
+        // LLM 失败是 effect 结果，不应进入死信；当前不自动重试，也不修改会话
+        // 上下文，等待用户或上层决定是否重新发起请求。
+        tracing::warn!(
+            state_id = %envelope.scope.state_id,
+            error = %event.error,
+            "llm request failed"
+        );
+        Ok(())
+    }
+
+    async fn handle_tool_call_failed(
+        &self,
+        event: ToolCallFailed,
+        envelope: &EventEnvelope,
+    ) -> Result<(), BoxError> {
+        let state_id = envelope.scope.state_id;
+        let envelope = Arc::new(envelope.clone());
+        self.mailbox
+            .execute(state_id, move |current| {
+                let Some(current) = current else {
+                    return Err(AgentMailboxError::MissingState(state_id).into());
+                };
+
+                let mut state = current.clone();
+                for call in &event.calls {
+                    let content = format!("tool `{}` failed: {}", call.name, event.error);
+                    state
+                        .context
+                        .push(Message::from(ToolResult::failure(call, content)));
+                }
+
+                let request = envelope.reply(Self::build_llm_request(&state));
+                Ok(StateTransition::new(state).with_effect(request))
             })
             .await
     }
@@ -106,7 +149,7 @@ impl AgentActor {
 
                 let mut state = current.clone();
                 for result in event.results {
-                    state.context.push(ChatMessage::from(result));
+                    state.context.push(Message::from(result));
                 }
 
                 let request = envelope.reply(Self::build_llm_request(&state));
@@ -128,9 +171,13 @@ impl Consumer<ContextEvent> for AgentActor {
             ContextEvent::LLMCompleted(event) => {
                 self.handle_llm_completed(event.clone(), envelope).await
             }
+            ContextEvent::LLMFailed(event) => self.handle_llm_failed(event.clone(), envelope).await,
             ContextEvent::ToolCallResponse(event) => {
                 self.handle_tool_call_response(event.clone(), envelope)
                     .await
+            }
+            ContextEvent::ToolCallFailed(event) => {
+                self.handle_tool_call_failed(event.clone(), envelope).await
             }
         }
     }

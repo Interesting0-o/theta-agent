@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::domain::events::agent::{ContextEvent, LLMCompleted, LLMRequest};
+use crate::domain::events::agent::{ContextEvent, LLMCompleted, LLMFailed, LLMRequest};
 use crate::messaging::{BoxError, Consumer, EventEnvelope, Publisher};
 use crate::service::llm::LlmService;
 
@@ -29,10 +29,16 @@ impl Consumer<LLMRequest> for LlmRequestHandler {
         event: Arc<LLMRequest>,
         envelope: &EventEnvelope,
     ) -> Result<(), BoxError> {
-        let response = self.llm.complete(event.request.clone()).await?;
+        let result = match self.llm.complete(event.request.clone()).await {
+            Ok(response) => ContextEvent::LLMCompleted(LLMCompleted {
+                response: Box::new(response),
+            }),
+            Err(error) => ContextEvent::LLMFailed(LLMFailed {
+                error: error.to_string(),
+            }),
+        };
 
-        let completed = envelope.reply(ContextEvent::LLMCompleted(LLMCompleted { response }));
-        self.publisher.publish(completed).await?;
+        self.publisher.publish(envelope.reply(result)).await?;
         Ok(())
     }
 }

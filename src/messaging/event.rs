@@ -161,7 +161,7 @@ pub trait Event: Any + Send + Sync + 'static {
 /// 事件系统运行期的错误。
 #[derive(Debug)]
 pub enum EventError {
-    /// 生产者拉取事件失败，`Dispatcher::run` 会因此终止。
+    /// 生产者拉取事件失败，`App::run` 会因此终止。
     Producer {
         /// 失败的生产者名称。
         producer: &'static str,

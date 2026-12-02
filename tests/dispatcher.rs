@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use theta::messaging::{
-    AgentStateId, BoxError, Consumer, Event, EventEnvelope, EventId, EventScope, Producer, RunId,
+    AgentStateId, BoxError, Consumer, Event, EventEnvelope, EventId, EventScope, RunId,
 };
 use theta::runtime::{DeadLetter, DeadLetterQueue, Dispatcher};
 use tokio::sync::Notify;
@@ -74,25 +74,6 @@ impl Consumer<Ping> for SlowConsumer {
             self.release.notified().await;
         }
         Ok(())
-    }
-}
-
-struct VecProducer {
-    events: std::vec::IntoIter<Arc<EventEnvelope>>,
-}
-
-impl VecProducer {
-    fn new(events: Vec<Arc<EventEnvelope>>) -> Self {
-        Self {
-            events: events.into_iter(),
-        }
-    }
-}
-
-#[async_trait]
-impl Producer for VecProducer {
-    async fn next(&mut self) -> Result<Option<Arc<EventEnvelope>>, BoxError> {
-        Ok(self.events.next())
     }
 }
 
@@ -336,31 +317,6 @@ fn dead_letter_queue_is_bounded() {
     assert_eq!(queue.dropped(), 1);
     assert_eq!(queue.drain().len(), 2);
     assert!(queue.is_empty());
-}
-
-#[tokio::test]
-async fn run_publishes_producer_events_and_waits_for_completion() {
-    let dispatcher = Dispatcher::default();
-    let counter = Arc::new(PingCounter::default());
-    let scope = scope();
-    dispatcher.subscribe(Arc::clone(&counter));
-
-    let events: Vec<Arc<EventEnvelope>> = vec![
-        Arc::new(EventEnvelope::new(scope, Ping { value: 1 })),
-        Arc::new(EventEnvelope::new(scope, Pong)),
-        Arc::new(EventEnvelope::new(scope, Ping { value: 2 })),
-    ];
-    let report = dispatcher
-        .run(VecProducer::new(events))
-        .await
-        .expect("producer task panicked")
-        .unwrap();
-
-    assert_eq!(report.events, 3);
-    assert_eq!(report.delivered, 2);
-    assert_eq!(report.dead_lettered, 0);
-    assert_eq!(counter.count.load(Ordering::SeqCst), 2);
-    assert_eq!(dispatcher.stats().pending, 0);
 }
 
 #[test]

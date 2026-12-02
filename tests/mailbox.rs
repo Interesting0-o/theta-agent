@@ -1,11 +1,11 @@
-use genai::chat::ChatMessage;
 use theta::bootstrap;
 use theta::domain::agent::state::AgentState;
+use theta::domain::conversation::Message;
 use theta::messaging::AgentStateId;
 use theta::runtime::Dispatcher;
 use theta::service::mailbox::StateTransition;
 
-fn message_text(message: &ChatMessage) -> &str {
+fn message_text(message: &Message) -> &str {
     message
         .content
         .first_text()
@@ -22,14 +22,14 @@ async fn concurrent_operations_on_same_state_are_serialized() {
         let mut state = current
             .cloned()
             .unwrap_or_else(|| AgentState::new(state_id));
-        state.context.push(ChatMessage::user("first"));
+        state.context.push(Message::user("first"));
         Ok(StateTransition::new(state))
     });
     let second = mailbox.execute(state_id, move |current| {
         let mut state = current
             .cloned()
             .unwrap_or_else(|| AgentState::new(state_id));
-        state.context.push(ChatMessage::user("second"));
+        state.context.push(Message::user("second"));
         Ok(StateTransition::new(state))
     });
 
@@ -64,14 +64,14 @@ async fn different_states_use_independent_mailboxes() {
         let mut state = current
             .cloned()
             .unwrap_or_else(|| AgentState::new(first_state));
-        state.context.push(ChatMessage::user("first"));
+        state.context.push(Message::user("first"));
         Ok(StateTransition::new(state))
     });
     let second = mailbox.execute(second_state, move |current| {
         let mut state = current
             .cloned()
             .unwrap_or_else(|| AgentState::new(second_state));
-        state.context.push(ChatMessage::user("second"));
+        state.context.push(Message::user("second"));
         Ok(StateTransition::new(state))
     });
 

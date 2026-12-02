@@ -72,9 +72,6 @@ async fn second_request_replays_tool_call_and_result_without_loss() {
         .expect("state saved");
     assert_eq!(state.context.len(), 4);
     assert_eq!(state.context[1].content.tool_calls()[0].call_id, "call_1");
-    assert_eq!(
-        state.context[2].content.tool_responses()[0].call_id,
-        "call_1"
-    );
+    assert_eq!(state.context[2].content.tool_results()[0].call_id, "call_1");
     assert_eq!(state.context[3].content.texts(), vec!["done"]);
 }

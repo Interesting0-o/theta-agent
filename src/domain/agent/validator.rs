@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::fmt;
 
-use genai::chat::{ChatMessage, ChatRole, ContentPart};
+use crate::domain::conversation::{ContentPart, Message, Role};
 
 /// 上下文结构校验错误。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,10 +27,10 @@ impl fmt::Display for ContextValidationError {
 
 impl std::error::Error for ContextValidationError {}
 
-/// 校验 genai 消息序列的基础不变量。
+/// 校验 domain 消息序列的基础不变量。
 ///
 /// 只检查结构问题，不修改业务语义：
-/// - 每个 ToolResponse 必须引用一个已出现的 ToolCall；
+/// - 每个 ToolResult 必须引用一个已出现的 ToolCall；
 /// - ToolCall ID 不能重复；
 /// - 新的用户输入出现时不能遗留未完成的工具调用；
 /// - 上下文结束时不能遗留未完成的工具调用。
@@ -39,7 +39,7 @@ pub struct ContextValidator;
 
 impl ContextValidator {
     /// 校验消息序列中的工具配对关系。
-    pub fn validate(&self, messages: &[ChatMessage]) -> Result<(), ContextValidationError> {
+    pub fn validate(&self, messages: &[Message]) -> Result<(), ContextValidationError> {
         let mut pending = HashSet::new();
         let mut completed = HashSet::new();
 
@@ -55,20 +55,20 @@ impl ContextValidator {
                         }
                         pending.insert(call.call_id.clone());
                     }
-                    ContentPart::ToolResponse(response) => {
-                        if !pending.remove(&response.call_id) {
+                    ContentPart::ToolResult(result) => {
+                        if !pending.remove(&result.call_id) {
                             return Err(ContextValidationError::new(format!(
-                                "tool response references unknown or completed call id `{}`",
-                                response.call_id
+                                "tool result references unknown or completed call id `{}`",
+                                result.call_id
                             )));
                         }
-                        completed.insert(response.call_id.clone());
+                        completed.insert(result.call_id.clone());
                     }
                     _ => {}
                 }
             }
 
-            if message.role == ChatRole::User
+            if message.role == Role::User
                 && let Some(call_id) = pending.iter().next()
             {
                 return Err(ContextValidationError::new(format!(

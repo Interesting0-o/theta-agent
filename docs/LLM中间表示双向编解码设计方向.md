@@ -7,37 +7,38 @@
 > 本文只讨论设计，不给出具体 Rust 实现代码。
 > 实现状态与待办：[LLM 层实现状态](./llm-implementation-status.md)
 >
-> **状态（2026-11-30）：历史设计，已被 genai 方案取代。**  
-> 本文描述的自研协议 Codec、ContextCompiler 和 ConversionReport 没有按原计划落地。当前实现直接使用 `genai 0.7.6` 的 `ChatMessage` / `ChatRequest` / `ChatResponse` 作为会话和事件模型，LLM 接入由 `LlmService` 直接持有 genai client，并保留 `ContextValidator`。保留本文用于记录当时的约束与取舍；当前实现请以 [LLM 层实现状态](./llm-implementation-status.md) 和 [D11](./open-decisions.md#d11-llm-协议层采用-genai--薄隔离)、[D12](./open-decisions.md#d12-会话与事件模型直接采用-genai-抽象) 为准。
+> **状态（2026-12-02）：历史设计，部分方向已由 D13 重新采用。**
+> 本文描述的自研协议 Codec、ContextCompiler 和 ConversionReport 没有按原计划落地。当前实现由 `domain::conversation` 提供自有会话 IR，`infrastructure/genai` 负责域类型与 `genai 0.7.6` 的双向映射，`LlmService` 持有 genai client 并保留 `ContextValidator`。D13 采用自有 IR，但没有恢复本文的完整 `ContextItem` / `ProviderState` / 每厂商 Codec 结构。当前实现请以 [LLM 层实现状态](./llm-implementation-status.md) 和 [D13](./open-decisions.md#d13-领域会话-ir-自有化genai-仅作适配器) 为准。
 
-## 0. 当前实现（2026-11-30）
+## 0. 当前实现（2026-12-02）
 
 ```text
 AgentActor
-  -> AgentState.context: Vec<genai::chat::ChatMessage>
-  -> ChatRequest
+  -> AgentState.context: Vec<domain::conversation::Message>
+  -> domain::conversation::ChatRequest
   -> LlmService（service/llm.rs）
        - ContextValidator（domain/agent/validator.rs）
+       - infrastructure::genai 双向映射
        - genai client / provider / endpoint
   -> genai（厂商协议、认证、端点、流式）
-  -> ChatResponse
+  -> domain::conversation::ChatResponse
 ```
 
 与本文原设计的关系：
 
 | 原设计 | 当前状态 |
 |---|---|
-| Canonical `ContextItem` IR | 删除；会话直接使用 `Vec<ChatMessage>` |
-| `LanguageModel` 端口 | 删除；LLM 接入统一由 `LlmService` 承担 |
-| 每厂商手写 Codec | 由 genai adapter 承担 |
-| 共享 ContextCompiler | 删除；分组由 genai 消息结构自然表达，结构校验留在 `ContextValidator` |
+| Canonical `ContextItem` IR | 早期删除；D13 重新引入更贴近中立消息模型的 domain IR，但不恢复完整 `ContextItem` 结构 |
+| `LanguageModel` 端口 | 删除；LLM 接入统一由 `LlmService` 承担，domain IR 与 genai 在基础设施层映射 |
+| 每厂商手写 Codec | 由 genai adapter 承担；theta 只维护 domain ↔ genai 映射 |
+| 共享 ContextCompiler | 删除；domain IR 保留消息顺序，结构校验留在 `ContextValidator` |
 | Provider Profile 能力表 | genai 内部处理；theta 侧暂不维护 |
-| ConversionReport | 未实现；损失通过 `Unsupported`、tracing 和测试暴露 |
+| ConversionReport | 未实现；映射错误和已知损失通过显式错误、测试和注释暴露 |
 | 每请求 StreamDecoder | 未实现；当前只有非流式 `complete` |
 
 仍然有效的结论：
 
-- 会话上下文使用 genai 的有序 `ChatMessage[]`；
+- 会话上下文使用 domain IR 的有序 `Message[]`；
 - 工具调用和工具响应保持 `call_id` 稳定；
 - reasoning／signature 必须回到正确的消息顺序；
 - Agent 编排不依赖具体厂商 wire type；

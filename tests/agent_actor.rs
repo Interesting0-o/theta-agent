@@ -2,41 +2,27 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use genai::ModelIden;
-use genai::adapter::AdapterKind;
-use genai::chat::{
-    ChatMessage, ChatResponse, ChatRole, ContentPart, MessageContent, StopReason, ToolCall, Usage,
-};
 use serde_json::json;
 use theta::application::agent_actor::AgentActor;
 use theta::application::handlers::tool_call::ToolCallHandler;
 use theta::bootstrap;
+use theta::domain::conversation::{
+    ChatResponse, ContentPart, Message, MessageContent, Role, StopReason, ToolCall,
+};
 use theta::domain::events::agent::{
-    ContextEvent, LLMCompleted, LLMRequest, ToolCallRequest, UserInput,
+    ContextEvent, LLMCompleted, LLMFailed, LLMRequest, ToolCallFailed, ToolCallRequest, UserInput,
 };
 use theta::messaging::{AgentStateId, BoxError, Consumer, EventEnvelope, EventScope, RunId};
 use theta::runtime::{Dispatcher, EventPublisher};
 
 fn tool_call(id: &str) -> ToolCall {
-    ToolCall {
-        call_id: id.to_string(),
-        fn_name: "echo".to_string(),
-        fn_arguments: json!({}),
-        thought_signatures: None,
-    }
+    ToolCall::new(id, "echo", json!({}))
 }
 
 fn response(content: MessageContent, stop_reason: StopReason) -> ChatResponse {
-    ChatResponse {
-        content,
-        reasoning_content: None,
-        model_iden: ModelIden::new(AdapterKind::OpenAI, "test-model"),
-        provider_model_iden: ModelIden::new(AdapterKind::OpenAI, "test-model"),
-        stop_reason: Some(stop_reason),
-        usage: Usage::default(),
-        captured_raw_body: None,
-        response_id: Some("resp_test".to_string()),
-    }
+    let mut response = ChatResponse::new(content);
+    response.stop_reason = Some(stop_reason);
+    response
 }
 
 fn tool_call_response(id: &str) -> ChatResponse {
@@ -53,7 +39,7 @@ fn text_response(text: &str) -> ChatResponse {
     )
 }
 
-fn user_text(message: &ChatMessage) -> &str {
+fn user_text(message: &Message) -> &str {
     message
         .content
         .first_text()
@@ -79,7 +65,9 @@ impl Consumer<LLMRequest> for ScriptedLlm {
             text_response("done")
         };
         self.publisher
-            .publish(envelope.reply(ContextEvent::LLMCompleted(LLMCompleted { response })))
+            .publish(envelope.reply(ContextEvent::LLMCompleted(LLMCompleted {
+                response: Box::new(response),
+            })))
             .await?;
         Ok(())
     }
@@ -147,7 +135,7 @@ async fn user_input_updates_state_and_publishes_llm_request() {
         .unwrap()
         .expect("state saved");
     assert_eq!(state.context.len(), 1);
-    assert_eq!(state.context[0].role, ChatRole::User);
+    assert_eq!(state.context[0].role, Role::User);
     assert_eq!(user_text(&state.context[0]), "hello");
 
     let seen = recorder.seen.lock().unwrap();
@@ -207,7 +195,7 @@ async fn llm_completed_with_tool_calls_persists_message_then_publishes_request()
         .publish(EventEnvelope::new(
             scope,
             ContextEvent::LLMCompleted(LLMCompleted {
-                response: tool_call_response("call_1"),
+                response: Box::new(tool_call_response("call_1")),
             }),
         ))
         .await
@@ -264,10 +252,10 @@ async fn tool_call_loop_appends_results_before_next_llm_request() {
         .unwrap()
         .expect("state saved");
     assert_eq!(state.context.len(), 4);
-    assert_eq!(state.context[0].role, ChatRole::User);
+    assert_eq!(state.context[0].role, Role::User);
     assert_eq!(state.context[1].content.tool_calls()[0].call_id, "call_1");
-    assert_eq!(state.context[2].role, ChatRole::Tool);
-    let tool_responses = state.context[2].content.tool_responses();
+    assert_eq!(state.context[2].role, Role::Tool);
+    let tool_responses = state.context[2].content.tool_results();
     assert_eq!(tool_responses.len(), 1);
     assert_eq!(tool_responses[0].call_id, "call_1");
     assert_eq!(state.context[3].content.texts(), vec!["done"]);
@@ -293,7 +281,7 @@ async fn concurrent_agent_events_are_serialized_by_mailbox() {
     let completed = EventEnvelope::new(
         scope,
         ContextEvent::LLMCompleted(LLMCompleted {
-            response: text_response("reply"),
+            response: Box::new(text_response("reply")),
         }),
     );
 
@@ -308,6 +296,90 @@ async fn concurrent_agent_events_are_serialized_by_mailbox() {
         .unwrap()
         .expect("state saved");
     assert_eq!(state.context.len(), 2);
-    assert!(state.context.iter().any(|m| m.role == ChatRole::User));
-    assert!(state.context.iter().any(|m| m.role == ChatRole::Assistant));
+    assert!(state.context.iter().any(|m| m.role == Role::User));
+    assert!(state.context.iter().any(|m| m.role == Role::Assistant));
+}
+
+#[tokio::test]
+async fn tool_failure_becomes_observation_before_next_llm_request() {
+    let dispatcher = Dispatcher::default();
+    let mailbox = bootstrap::in_memory_mailbox(dispatcher.publisher());
+    let recorder = Arc::new(RequestRecorder::default());
+    let scope = EventScope::new(AgentStateId::new(), RunId::new());
+
+    mailbox.create_state(scope.state_id).await.unwrap();
+
+    dispatcher.subscribe::<LLMRequest, _>(Arc::clone(&recorder));
+    dispatcher.subscribe::<ContextEvent, _>(AgentActor::new(mailbox.clone()));
+
+    dispatcher
+        .publish(EventEnvelope::new(
+            scope,
+            ContextEvent::LLMCompleted(LLMCompleted {
+                response: Box::new(tool_call_response("call_1")),
+            }),
+        ))
+        .await
+        .unwrap();
+    dispatcher.flush().await;
+
+    dispatcher
+        .publish(EventEnvelope::new(
+            scope,
+            ContextEvent::ToolCallFailed(ToolCallFailed {
+                calls: vec![tool_call("call_1")],
+                error: "disk full".to_string(),
+            }),
+        ))
+        .await
+        .unwrap();
+    dispatcher.flush().await;
+
+    let state = mailbox
+        .state(scope.state_id)
+        .await
+        .unwrap()
+        .expect("state saved");
+    assert_eq!(state.context.len(), 2);
+    assert_eq!(state.context[1].role, Role::Tool);
+    let responses = state.context[1].content.tool_results();
+    assert_eq!(responses.len(), 1);
+    assert_eq!(responses[0].call_id, "call_1");
+    assert!(responses[0].content.contains("disk full"));
+
+    assert_eq!(recorder.seen.lock().unwrap().len(), 1);
+    assert_eq!(dispatcher.stats().dead_lettered, 0);
+}
+
+#[tokio::test]
+async fn llm_failure_is_received_without_mutating_or_retrying() {
+    let dispatcher = Dispatcher::default();
+    let mailbox = bootstrap::in_memory_mailbox(dispatcher.publisher());
+    let recorder = Arc::new(RequestRecorder::default());
+    let scope = EventScope::new(AgentStateId::new(), RunId::new());
+
+    mailbox.create_state(scope.state_id).await.unwrap();
+
+    dispatcher.subscribe::<LLMRequest, _>(Arc::clone(&recorder));
+    dispatcher.subscribe::<ContextEvent, _>(AgentActor::new(mailbox.clone()));
+
+    dispatcher
+        .publish(EventEnvelope::new(
+            scope,
+            ContextEvent::LLMFailed(LLMFailed {
+                error: "model unavailable".to_string(),
+            }),
+        ))
+        .await
+        .unwrap();
+    dispatcher.flush().await;
+
+    let state = mailbox
+        .state(scope.state_id)
+        .await
+        .unwrap()
+        .expect("state saved");
+    assert!(state.context.is_empty());
+    assert!(recorder.seen.lock().unwrap().is_empty());
+    assert_eq!(dispatcher.stats().dead_lettered, 0);
 }

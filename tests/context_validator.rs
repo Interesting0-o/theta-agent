@@ -1,20 +1,17 @@
-use genai::chat::{ChatMessage, ContentPart, MessageContent, ToolCall, ToolResponse};
 use serde_json::json;
 use theta::domain::agent::validator::ContextValidator;
+use theta::domain::conversation::{
+    ContentPart, Message, MessageContent, ToolCall, ToolResult, ToolResultStatus,
+};
 
-fn tool_call(id: &str) -> ChatMessage {
-    ChatMessage::assistant(MessageContent::from_parts(vec![ContentPart::ToolCall(
-        ToolCall {
-            call_id: id.to_string(),
-            fn_name: "echo".to_string(),
-            fn_arguments: json!({}),
-            thought_signatures: None,
-        },
+fn tool_call(id: &str) -> Message {
+    Message::assistant(MessageContent::from_parts(vec![ContentPart::ToolCall(
+        ToolCall::new(id, "echo", json!({})),
     )]))
 }
 
-fn tool_response(id: &str) -> ChatMessage {
-    ChatMessage::from(ToolResponse::new(id, "ok"))
+fn tool_response(id: &str) -> Message {
+    Message::from(ToolResult::new(id, None, "ok", ToolResultStatus::Success))
 }
 
 #[test]
@@ -24,7 +21,7 @@ fn validator_accepts_complete_tool_transaction() {
         tool_call("call_2"),
         tool_response("call_1"),
         tool_response("call_2"),
-        ChatMessage::user("next"),
+        Message::user("next"),
     ];
     assert!(ContextValidator.validate(&messages).is_ok());
 }
@@ -43,7 +40,7 @@ fn validator_rejects_missing_tool_response() {
 
 #[test]
 fn validator_rejects_new_user_input_while_call_is_pending() {
-    let messages = vec![tool_call("call_1"), ChatMessage::user("next")];
+    let messages = vec![tool_call("call_1"), Message::user("next")];
     assert!(ContextValidator.validate(&messages).is_err());
 }
 

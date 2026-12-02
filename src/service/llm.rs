@@ -1,17 +1,18 @@
 //! LLM 应用服务。
 //!
-//! genai 既承担厂商协议适配，也直接作为会话 IR；因此这里不再定义独立的
-//! `ChatModel` 端口，而是由服务直接持有 genai client。服务负责配置解析、
-//! 上下文校验以及后续的超时、重试和限流策略。
+//! 会话事实来源是 `domain::conversation` 的自有 IR；本服务在调用边界通过
+//! `infrastructure::genai` 与 genai 类型互转。服务负责配置解析、上下文校验、
+//! 模型调用以及后续的超时、重试和限流策略。
 
 use genai::adapter::AdapterKind;
-use genai::chat::{ChatRequest, ChatResponse};
 use genai::resolver::{AuthData, Endpoint, ProviderConfig};
 use genai::{Client, ModelIden, ModelSpec};
 use secrecy::{ExposeSecret, SecretString};
 
 use crate::config::{Config, config};
 use crate::domain::agent::validator::{ContextValidationError, ContextValidator};
+use crate::domain::conversation::{ChatRequest, ChatResponse};
+use crate::infrastructure::genai::{ConversionError, request_to_genai, response_from_genai};
 
 /// LLM 服务配置。
 #[derive(Clone)]
@@ -43,6 +44,8 @@ impl LlmConfig {
 pub enum LlmServiceError {
     /// 请求上下文不满足工具配对等结构约束。
     InvalidContext(ContextValidationError),
+    /// domain IR 与 genai 类型映射失败。
+    Conversion(ConversionError),
     /// 模型调用失败。
     Model(genai::Error),
 }
@@ -51,6 +54,7 @@ impl std::fmt::Display for LlmServiceError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::InvalidContext(error) => write!(f, "invalid chat context: {error}"),
+            Self::Conversion(error) => write!(f, "chat conversion failed: {error}"),
             Self::Model(error) => write!(f, "chat model failed: {error}"),
         }
     }
@@ -60,6 +64,7 @@ impl std::error::Error for LlmServiceError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::InvalidContext(error) => Some(error),
+            Self::Conversion(error) => Some(error),
             Self::Model(error) => Some(error),
         }
     }
@@ -68,6 +73,12 @@ impl std::error::Error for LlmServiceError {
 impl From<ContextValidationError> for LlmServiceError {
     fn from(error: ContextValidationError) -> Self {
         Self::InvalidContext(error)
+    }
+}
+
+impl From<ConversionError> for LlmServiceError {
+    fn from(error: ConversionError) -> Self {
+        Self::Conversion(error)
     }
 }
 
@@ -111,13 +122,16 @@ impl LlmService {
         })
     }
 
-    /// 校验上下文后执行一次补全。
+    /// 校验 domain 上下文、映射为 genai 请求并执行一次补全。
     pub async fn complete(&self, request: ChatRequest) -> Result<ChatResponse, LlmServiceError> {
         self.validator.validate(&request.messages)?;
-        self.client
+        let request = request_to_genai(&request)?;
+        let response = self
+            .client
             .exec_chat(ModelSpec::Iden(self.model.clone()), request, None)
             .await
-            .map_err(LlmServiceError::Model)
+            .map_err(LlmServiceError::Model)?;
+        Ok(response_from_genai(response))
     }
 }
 

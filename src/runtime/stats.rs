@@ -1,4 +1,4 @@
-//! 运行时统计与一次运行的汇总。
+//! 运行时统计。
 
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
@@ -13,17 +13,6 @@ pub struct DispatchStats {
     pub dead_lettered: u64,
     /// 尚未完成的事件或投递数量；`0` 表示队列已排空。
     pub pending: usize,
-}
-
-/// 一次 `run` 调用的汇总结果。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct RunReport {
-    /// 生产者产出并成功入队的事件数。
-    pub events: usize,
-    /// 本次 `run` 期间的消费者成功处理的次数。
-    pub delivered: u64,
-    /// 本次 `run` 期间产生的死信数。
-    pub dead_lettered: u64,
 }
 
 /// 无锁累加的分发统计。

@@ -1,6 +1,6 @@
 # Runtime 架构与演进
 
-> 更新日期：2026-12-01
+> 更新日期：2026-12-02
 > 相关文档：[Coding Agent 架构设计](./agent-architecture.md)、[LLM 层实现状态](./llm-implementation-status.md)
 
 ## 1. 当前状态
@@ -9,10 +9,11 @@
 
 ```text
 src/runtime/
-  dispatcher.rs     # Dispatcher、Shared、路由 worker、run 驱动
+  dispatcher.rs     # Dispatcher、Shared、路由 worker、任务登记
   publisher.rs      # EventPublisher、PendingGuard
   subscriber.rs     # Subscriber、forwarder、消费循环
-  stats.rs          # Metrics、DispatchStats、RunReport
+  stats.rs          # Metrics、DispatchStats
+  task_group.rs     # TaskGroup、任务取消、join 与 panic 汇总
   dead_letter.rs    # DeadLetter、DeadLetterQueue
 ```
 
@@ -24,18 +25,21 @@ src/runtime/
 
 但 `runtime` 的本质仍然是**带任务管理、死信和统计的 Pub/Sub 总线**，不是完整的运行时内核。
 
-当前任务创建仍然分散且 detach：
+本轮已落地生命周期基础：
 
-- `Dispatcher::with_capacity` 启动 worker；
-- `Dispatcher::subscribe` 启动 subscriber 和 forwarder；
-- `AgentMailbox::sender` 为每个 `state_id` 启动消费任务；
-- 没有统一 TaskGroup、shutdown、join、panic 汇总。
+- `runtime/task_group.rs` 提供 `TaskGroup::spawn`、`cancel`、`join`、
+  `cancel_and_join`，并收集任务 panic；
+- `Dispatcher` 的 worker、subscriber 和 forwarder 都登记到 `TaskGroup`；
+- `AgentMailbox` 的每个 `state_id` 消费任务也登记到可注入的 `TaskGroup`；
+- `App` 是生命周期 owner，负责装配、驱动 Producer、flush 和统一关闭；
+- `Dispatcher::run` / `RunReport` 已移出 runtime，改由 `app::App::run` 驱动输入。
 
 已知遗留：
 
-- `AgentMailbox::new` 仍读取全局 `config()` 的 mailbox 容量；
-- ~~`nodes` 仍依赖 `runtime::EventPublisher` 具体类型~~：已拆分为 `application/handlers`，处理器改为依赖 `messaging::Publisher`；
-- `Dispatcher::run` / `RunReport` 仍在 runtime，计划随 App 生命周期一起上移。
+- `shutdown` 目前基于 abort，没有优雅 drain；需要保证退出前已经 flush；
+- 每个事件的 `consume` 仍通过临时 `tokio::spawn` 隔离 panic，这个短任务不在
+  TaskGroup 中，取消时可能短暂继续运行；
+- 运行时顺序、幂等、事务保证仍取决于后续持久化与 outbox。
 
 ### 应用组件拆分
 
@@ -51,6 +55,8 @@ application/
 adapters/
   input/stdin.rs          # 输入适配器
   output/print.rs         # 终端输出适配器
+
+app.rs                    # App 生命周期、Producer 驱动与任务关闭
 ```
 
 处理器只依赖 `messaging::Publisher` 端口，不再依赖 `runtime::EventPublisher` 具体类型。
@@ -61,60 +67,53 @@ adapters/
 
 这是长期方向，不代表当前就要实现完整的 Actor runtime。当前阶段仍保留“类型分发 + 按 state_id 串行写入”的两级模型。
 
-## 3. 当前适合做的内容
+## 3. 本轮已完成与下一步
 
-### P0：最小 TaskGroup / 生命周期
+### 已完成：最小 TaskGroup / 生命周期
 
-先提供：
+已提供：
 
-- 统一 `spawn`、`join`、`cancel`；
-- 收集 panic；
-- `Runtime::shutdown()` 或 `TaskGroup::close()`。
+- 统一 `spawn`、`join`、`cancel`、`cancel_and_join`；
+- 收集任务 panic、取消数量和任务名称；
+- `Dispatcher` 与 `AgentMailbox` 可共享同一个 `TaskGroup`。
 
-原因：
+原因：原先所有任务都是 detach 的，测试和退出没有确定的 join 语义；这是
+低风险、与持久化无关的运行时基础能力。
 
-- 现在所有任务都是 detach 的，测试和退出没有确定的 join 语义；
-- 这是低风险、与持久化无关的运行时基础能力；
-- 不需要引入完整 Supervisor，也不需要实例寻址。
+### 已完成：App / Runtime 生命周期
 
-### P0：App / Runtime 生命周期
-
-在 `bootstrap` 或新的 `App` 中提供：
+`app::App` 提供：
 
 ```text
-App::start()
+App::start()   # 读取配置并启动
+App::new(llm)  # 注入 LLM 服务，便于测试
+App::run(producer)
 App::shutdown()
-App::wait()
 ```
 
-把 `Dispatcher::run(producer)` 移出 `runtime`，由 CLI / App 驱动输入。
+`App::run` 负责拉取 Producer、发布事件、flush，并返回本次运行的增量统计；
+`Dispatcher::run` / `RunReport` 已从 runtime 删除。Producer 失败时会先 flush
+已入队事件再返回错误。
 
-原因：
+后续可以做：
 
-- Producer 是入站适配器，不应该定义 Runtime 生命周期；
-- 当前 `run` 在 Producer 返回 `None` 时结束，隐含“输入结束 = Runtime 结束”；
-- 未来 HTTP、审批、多 Producer 都需要 Runtime 独立于输入源存活。
+- 让 App/Runtime 独立于输入源存活，支持 HTTP、审批、多 Producer；
+- 用更优雅的 shutdown 信号替代纯 abort，保证在途事件有界等待。
 
-### P1：effect 失败事件
+### 已完成：effect 失败事件
 
-为 LLM、工具等请求补失败结果事件，例如：
+已补：
 
-- `LLMFailed` / `LLMCompleted { error }`
+- `LLMFailed`
 - `ToolCallFailed`
 
-并把 DLQ 限定为：
+并把 DLQ 限定为消息无法投递、消费者 panic、路由/downcast 失败。业务 effect
+失败会作为结果回到原 Agent：
 
-- 消息无法投递；
-- 消费者 panic；
-- 路由/downcast 失败。
-
-业务 effect 失败不应只进 DLQ，而应作为结果返回原 Agent。
-
-原因：
-
-- 当前 LLM/tool 消费失败只进死信，AgentActor 收不到结果，流程会停住；
-- 这不需要完整 supervision，只需要明确失败事件语义；
-- 能先修复真实功能缺口，再考虑重启/监督策略。
+- LLM 失败：`AgentActor` 接收并记录日志，不自动重试、不修改上下文；
+- 工具失败：`AgentActor` 为全部原始调用生成失败观测，再发起下一轮 LLM 请求，
+  保证工具调用与结果仍然配对；
+- `PrintOutput` 消费失败事件并输出到 stderr。
 
 ### P1：保持现有路由和 Mailbox
 
@@ -131,8 +130,10 @@ App::wait()
 
 ### 测试补充
 
-- TaskGroup 的 start/join/shutdown 测试；
-- 消费者 panic 后的运行时行为测试；
+已补：
+
+- TaskGroup 的 join、panic 收集和取消测试；
+- App 的 Producer 驱动、错误传播和 shutdown 测试；
 - LLM/tool 失败事件回传 Agent 的测试；
 - 保持现有的路由、顺序、背压、mailbox 测试。
 
@@ -178,15 +179,16 @@ App::wait()
 
 因此当前顺序应该是：
 
-1. 先补运行时生命周期和失败语义；
+1. ~~先补运行时生命周期和失败语义~~（已完成）；
 2. 再做持久化与 outbox；
 3. 最后在持久化基础上实现顺序、幂等和事务保证。
 
-领域会话类型的选择见 [D13](./open-decisions.md)：持久化前必须完成 domain 自有 IR，不能让 genai 类型直接成为持久化 schema。
+[D13](./open-decisions.md) 已落地：`domain::conversation` 是持久化事实来源，genai 类型只存在于 `infrastructure/genai` 映射层。
 
 ## 7. 当前结论
 
 - `runtime` 保持“投递层”定位，不急着变成完整 Actor runtime。
-- 先做 TaskGroup、App 生命周期、effect 失败事件。
+- TaskGroup、App 生命周期、effect 失败事件已落地。
 - 保留 `TypeId + AgentMailbox` 的两级路由。
-- 顺序性、幂等性、事务性作为持久化阶段的目标，不在当前内存层假装实现。
+- 下一步是持久化与 outbox；顺序性、幂等性、事务性作为持久化阶段的目标，
+  不在当前内存层假装实现。

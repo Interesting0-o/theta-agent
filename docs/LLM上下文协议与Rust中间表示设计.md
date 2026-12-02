@@ -6,7 +6,9 @@
 > 说明：文中的“协议事实”来自文内所引资料；“架构推断”“设计建议”和 Rust 类型是为了适配多提供商 Agent 项目而提出的设计，不是任何厂商的强制规范，也不是可直接编译的完整 crate。
 > 实现状态与待办：[LLM 层实现状态](./llm-implementation-status.md)
 >
-> **实现更新（2026-11-30）**：协议层和会话模型均已交由 `genai 0.7.6`。AgentState 直接保存 `Vec<ChatMessage>`，事件直接携带 `ChatRequest` / `ChatResponse`；本文的 `ContextItem` IR 设计保留为概念参考。手写 Provider Codec／ContextCompiler／ConversionReport 以及自研 IR 的实施建议已被 [D11](./open-decisions.md#d11-llm-协议层采用-genai--薄隔离)、[D12](./open-decisions.md#d12-会话与事件模型直接采用-genai-抽象) 取代。
+> **实现更新（2026-11-30）**：协议层交由 `genai 0.7.6`，手写 Provider Codec／ContextCompiler／ConversionReport 被 [D11](./open-decisions.md#d11-llm-协议层采用-genai--薄隔离) 取代。
+>
+> **实现更新（2026-12-02）**：D13 已落地。theta 在 `domain::conversation` 定义自有会话 IR，`infrastructure/genai` 负责与 genai 双向映射；AgentState 和事件不再直接保存/携带 genai `ChatMessage` / `ChatRequest` / `ChatResponse`。本文的 `ContextItem` IR 仍保留为概念参考，但当前实现采用更贴近 genai 中立模型的 domain 类型。
 
 ## 1. 结论摘要
 
@@ -20,15 +22,16 @@
 
 核心设计结论：
 
-> 历史建议：曾推荐使用有序的 `Vec<ContextItem>`，Item 内使用 LangChain 风格的内容块，并允许每个 Item 携带仅供同源适配器读取的回放状态。当前实现已改为直接使用 genai `ChatMessage[]`，见 [D12](./open-decisions.md#d12-会话与事件模型直接采用-genai-抽象)。
+> 历史建议：曾推荐使用有序的 `Vec<ContextItem>`，Item 内使用 LangChain 风格的内容块，并允许每个 Item 携带仅供同源适配器读取的回放状态。当前实现使用 `domain::conversation` 自有 IR，见 [D13](./open-decisions.md#d13-领域会话-ir-自有化genai-仅作适配器)。
 
 可以概括为：
 
 ```text
-genai ChatMessage[]（会话事实来源）
-    + ChatRequest / ChatResponse（事件）
+domain Message[]（会话事实来源）
+    + domain ChatRequest / ChatResponse（事件）
     + ContextValidator（工具配对）
     + LlmService（配置、校验与模型调用 seam）
+    + infrastructure/genai（domain ↔ genai 映射）
 ```
 
 > 实际实现不再维护 `ContextItem` 或 `ProviderState`；genai 的 `ReasoningContent`、`ThoughtSignature` 和 `CustomPart` 已经覆盖当前需要的回放和未知内容场景。
@@ -612,27 +615,28 @@ pub trait LanguageModel: Send + Sync {
 }
 ```
 
-实际实现（2026-11-30）直接把 genai 类型作为会话和事件模型：
+当前实现（2026-12-02）使用 domain 自有会话 IR：
 
 ```text
 AgentActor
-  -> AgentState.context: Vec<ChatMessage>
-  -> ChatRequest
+  -> AgentState.context: Vec<domain::conversation::Message>
+  -> domain::conversation::ChatRequest
   -> LlmService
        - ContextValidator 校验工具配对
        - 配置 client / provider / endpoint
+       - infrastructure::genai 双向映射
   -> genai（厂商协议、认证、端点、流式）
-  -> ChatResponse
+  -> domain::conversation::ChatResponse
 ```
 
 保留的设计约束：
 
-- Domain 不依赖具体厂商 wire type；它只依赖 genai 的中立模型。LLM client 与配置集中在 `LlmService`。
-- genai 的 adapter／wire 细节仍然不能泄漏到 Agent 编排。
+- Domain 不依赖具体厂商 wire type；`infrastructure::genai` 是唯一 `genai::chat` 引用点。
+- genai 的 adapter／wire 细节不能泄漏到 Agent 编排。
 - 流式能力应作为独立方法增量加入，当前只有非流式 `complete`。
-- genai 的 serde 结构暂时直接用于持久化；上 SQLite 前需要明确 DTO 或迁移策略。
+- domain IR 提供 serde 表示，不再直接把 genai serde 作为持久化 schema。
 
-早期设想的 `ProviderCodec` trait、`ContextItem` IR、共享 `ContextCompiler` 和 `ConversionReport` 都没有实现；工具配对校验保留为 `ContextValidator`。
+早期设想的每厂商 `ProviderCodec` trait、完整 `ContextItem` / `ProviderState` 结构、共享 `ContextCompiler` 和 `ConversionReport` 都没有实现；工具配对校验保留为 `ContextValidator`。
 
 ## 9. 防腐层映射规则
 
@@ -699,19 +703,21 @@ messaging/
   publisher.rs          // Publisher / PublishError
 
 domain/
+  conversation.rs       // Message / ContentPart / ToolCall / ToolResult / ChatRequest / ChatResponse
   agent/
-    state.rs            // AgentState.context: Vec<ChatMessage>
+    state.rs            // AgentState.context: Vec<Message>
     validator.rs        // 工具配对与未完成事务校验
   events.rs             // 具体事件目录入口
   events/
-    agent.rs            // ChatRequest / ChatResponse / ToolCall / ToolResponse
+    agent.rs            // domain ChatRequest / ChatResponse / ToolCall / ToolResult
 
 service/
-  llm.rs                // LlmService：genai client、校验、调用与后续超时/重试策略
+  llm.rs                // LlmService：genai client、校验、映射与后续超时/重试策略
   mailbox.rs            // AgentMailbox：状态写入串行化
 
 infrastructure/
   in_memory_repo.rs     // AgentStateRepository 内存实现
+  genai.rs              // domain IR ↔ genai 双向映射
 ```
 
 依赖方向：
@@ -723,7 +729,7 @@ Agent 编排
          -> genai（厂商 adapter / client）
 ```
 
-`ChatMessage` / `ChatRequest` / `ChatResponse` 作为会话和事件模型可以进入 `domain/agent`；genai client、adapter 配置和具体厂商 wire 类型集中在 `service/llm.rs`。
+`Message` / `ChatRequest` / `ChatResponse` 等 domain 类型进入 `domain/conversation`；genai 映射集中在 `infrastructure/genai.rs`，genai client 与配置集中在 `service/llm.rs`。
 
 ### 10.1 Service 与 Adapter 的职责边界
 
@@ -878,7 +884,7 @@ pub struct ConversionWarning {
 
 ## 16. 最终建议
 
-当前建议（2026-11-30）：AgentState 直接保存 `Vec<ChatMessage>`，事件直接携带 `ChatRequest` / `ChatResponse`。以下内容是引入 genai 之前的 IR 方案，仅保留为概念参考。
+当前建议（2026-12-02）：AgentState 保存 `Vec<domain::conversation::Message>`，事件携带 domain `ChatRequest` / `ChatResponse`；genai 类型只在 `infrastructure/genai` 边界出现。以下内容是早期 IR 方案，仅保留为概念参考。
 
 这一结构的核心收益不是“字段看起来统一”，而是：
 

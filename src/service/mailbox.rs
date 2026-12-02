@@ -15,9 +15,9 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::{mpsc, oneshot};
 
-use crate::config::config;
 use crate::domain::agent::state::{AgentState, AgentStateError, AgentStateRepository};
 use crate::messaging::{AgentStateId, BoxError, EventEnvelope, Publisher};
+use crate::runtime::TaskGroup;
 
 /// mailbox 关闭或提交校验失败。
 #[derive(Debug)]
@@ -113,6 +113,7 @@ struct MailboxShared {
     publisher: Arc<dyn Publisher>,
     mailboxes: Mutex<HashMap<AgentStateId, mpsc::Sender<MailboxCommand>>>,
     capacity: usize,
+    tasks: TaskGroup,
 }
 
 /// 按状态分区的写入 mailbox 句柄。
@@ -124,16 +125,21 @@ pub struct AgentMailbox {
 }
 
 impl AgentMailbox {
-    /// 使用指定仓储创建 mailbox。
-    pub fn new(repo: Arc<dyn AgentStateRepository>, publisher: Arc<dyn Publisher>) -> Self {
-        Self::with_capacity(repo, publisher, config().mailbox_queue_capacity)
-    }
-
     /// 使用指定仓储和每个状态的队列容量创建 mailbox。
     pub fn with_capacity(
         repo: Arc<dyn AgentStateRepository>,
         publisher: Arc<dyn Publisher>,
         capacity: usize,
+    ) -> Self {
+        Self::with_task_group(repo, publisher, capacity, TaskGroup::new())
+    }
+
+    /// 使用外部任务组创建 mailbox，便于生命周期 owner 统一关闭 mailbox 任务。
+    pub fn with_task_group(
+        repo: Arc<dyn AgentStateRepository>,
+        publisher: Arc<dyn Publisher>,
+        capacity: usize,
+        tasks: TaskGroup,
     ) -> Self {
         Self {
             shared: Arc::new(MailboxShared {
@@ -141,6 +147,7 @@ impl AgentMailbox {
                 publisher,
                 mailboxes: Mutex::new(HashMap::new()),
                 capacity: capacity.max(1),
+                tasks,
             }),
         }
     }
@@ -201,12 +208,15 @@ impl AgentMailbox {
 
         // 如果没有找到会话的通道就重建一个
         let (sender, receiver) = mpsc::channel(self.shared.capacity);
-        tokio::spawn(run_mailbox(
-            state_id,
-            receiver,
-            Arc::clone(&self.shared.repo),
-            self.shared.publisher.clone(),
-        ));
+        self.shared.tasks.spawn(
+            "service.mailbox",
+            run_mailbox(
+                state_id,
+                receiver,
+                Arc::clone(&self.shared.repo),
+                self.shared.publisher.clone(),
+            ),
+        );
         // 登记到 共享MailboxShared中
         mailboxes.insert(state_id, sender.clone());
         sender

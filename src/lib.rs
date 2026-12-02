@@ -7,10 +7,12 @@
 //! - [`application`]：用例、状态机与事件处理器。
 //! - [`adapters`]：stdin/stdout 等边缘适配器。
 //! - [`bootstrap`]：装配层，负责读取配置并构造运行时、服务与基础设施。
+//! - [`app`]：应用生命周期、输入驱动与任务关闭。
 
 pub use async_trait::async_trait;
 
 pub mod adapters;
+pub mod app;
 pub mod application;
 pub mod bootstrap;
 pub mod config;

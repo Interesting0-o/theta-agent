@@ -23,10 +23,19 @@ impl Consumer<ContextEvent> for PrintOutput {
         event: Arc<ContextEvent>,
         _envelope: &EventEnvelope,
     ) -> Result<(), BoxError> {
-        if let ContextEvent::LLMCompleted(event) = event.as_ref() {
-            for text in event.response.content.texts() {
-                println!("[Agent]:\n{text}\n");
+        match event.as_ref() {
+            ContextEvent::LLMCompleted(event) => {
+                for text in event.response.content.texts() {
+                    println!("[Agent]:\n{text}\n");
+                }
             }
+            ContextEvent::LLMFailed(event) => {
+                eprintln!("[LLM error]: {}\n", event.error);
+            }
+            ContextEvent::ToolCallFailed(event) => {
+                eprintln!("[Tool error]: {}\n", event.error);
+            }
+            _ => {}
         }
         Ok(())
     }
