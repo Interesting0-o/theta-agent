@@ -21,8 +21,9 @@ AgentActor
 
 原则：
 
-- 会话事实来源是 theta 自有 domain IR：`Message`、`ContentPart`、`ToolCall`、`ToolResult`、`ChatRequest`、`ChatResponse`。
-- `infrastructure/genai.rs` 是全项目唯一引用 `genai::chat` 的模块，负责双向映射。
+- 会话事实来源是 theta 自有 domain IR：角色分型 `Message`、`UserPart` / `AssistantPart`、`ToolCall`、`ToolResult`、`ChatRequest`、`ChatResponse`。
+- system 指令统一为 `Message::System`，`ChatRequest` 不再有独立 `system` 字段。
+- `infrastructure/genai.rs` 是全项目唯一引用 `genai::chat` 的模块，负责角色化双向映射，并在非法角色内容上显式报错。
 - 事件、状态、validator 和 AgentActor 只使用 domain 类型。
 - `LlmService` 直接持有 genai client，但输入/输出是 domain 类型；测试通过 `LlmService::with_config` 注入独立配置。
 - domain IR 提供稳定的 serde 表示；持久化不再直接使用 genai serde。
@@ -31,10 +32,10 @@ AgentActor
 
 | 模块 | 状态 | 位置 |
 | --- | --- | --- |
-| domain 会话上下文 `Vec<Message>` | 完成 | `src/domain/conversation.rs`、`src/domain/agent/state.rs` |
+| domain 角色分型上下文 `Vec<Message>` | 完成 | `src/domain/conversation.rs`、`src/domain/agent/state.rs` |
 | 事件携带 domain `ChatRequest` / `ChatResponse` / `ToolCall` / `ToolResult` | 完成 | `src/domain/events/agent.rs` |
-| domain ↔ genai 消息、内容、工具、请求、响应双向映射 | 完成 | `src/infrastructure/genai.rs` |
-| domain IR serde 表示与映射往返测试 | 完成 | `src/domain/conversation.rs`、`tests/conversation_ir.rs` |
+| domain ↔ genai 角色化消息、内容、工具、请求、响应双向映射 | 完成 | `src/infrastructure/genai.rs` |
+| domain IR serde v1 表示、golden JSON 与映射往返测试 | 完成 | `src/domain/conversation.rs`、`tests/conversation_ir.rs` |
 | 禁止 domain 依赖 genai 的边界测试 | 完成 | `tests/domain_boundary.rs` |
 | `LlmService` 配置 client / provider / endpoint、校验 domain 上下文并调用模型 | 完成 | `src/service/llm.rs` |
 | `LlmService::with_config` 供测试注入独立配置 | 完成 | `src/service/llm.rs` |
@@ -54,6 +55,7 @@ AgentActor
 - 旧的 `src/domain/llm.rs` IR 实现：`ContextItem`、`ModelRequest` / `ModelResponse`、`LanguageModel`、`LlmError`；该文件以及后续的 `ChatModel` 薄端口均已删除，LLM 接入统一由 `service/llm.rs` 承担。
 - `ChatModel` trait 与 `GenaiModel` 适配器：删除；`LlmService` 直接持有 genai client，但 domain IR 与 genai 类型在基础设施映射层分离。
 - “状态和事件直接使用 genai 类型”的临时方案：已由 D13 的 domain IR 取代。
+- 弱类型 `MessageContent` / 通用 `ContentPart`：已由 D14 的角色分型 `UserPart` / `AssistantPart` 取代。
 - `ItemId` / `ToolCallId`：domain 当前使用 `String` 作为 call id，未引入额外 newtype。
 - `src/infrastructure/llm/openai_chat/`：手写 OpenAI Chat encoder/decoder/client/profile。
 - `src/infrastructure/llm/compiler.rs`、`conversion.rs`：自研轮次编译与转换报告。
@@ -74,11 +76,11 @@ AgentActor
 - [ ] genai 升级策略：保持精确 pin，升级前跑映射/集成测试和真实 provider 录制回放。
 - [ ] `CustomPart` 和 provider 特有字段的验收与回放。
 - [ ] 多模态内容、流式工具调用和并行工具调用的验收。
-- [ ] domain IR schema 版本与迁移策略（持久化落地前）。
+- [ ] domain IR 持久化 wrapper 与迁移策略（`CONVERSATION_IR_VERSION = 1` 已冻结，SQLite 落地前补 wrapper）。
 - [ ] 重试、超时和限流策略。
 
 ## 5. 已知风险
 
 - genai 仍是 1.0 之前的版本，API、错误类型和 serde 形状可能变化；domain IR 隔离了业务层，但映射层仍需随升级维护。
-- 通用中立模型会隐藏部分厂商细节；domain `ContentPart::Provider` 保留 opaque 内容，但未知 provider 无法还原为 genai `ModelIden` 时会显式报错。
+- 通用中立模型会隐藏部分厂商细节；domain `ProviderPart` 保留 opaque 内容，但未知 provider 无法还原为 genai `ModelIden` 时会显式报错。
 - 当前没有结构化转换报告，映射损失主要依赖错误、测试和代码注释发现。

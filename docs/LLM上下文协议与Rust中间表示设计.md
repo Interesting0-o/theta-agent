@@ -703,7 +703,7 @@ messaging/
   publisher.rs          // Publisher / PublishError
 
 domain/
-  conversation.rs       // Message / ContentPart / ToolCall / ToolResult / ChatRequest / ChatResponse
+  conversation.rs       // Message / UserPart / AssistantPart / ToolCall / ToolResult / ChatRequest / ChatResponse
   agent/
     state.rs            // AgentState.context: Vec<Message>
     validator.rs        // 工具配对与未完成事务校验

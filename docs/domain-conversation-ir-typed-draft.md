@@ -1,7 +1,7 @@
 # Domain 会话 IR 草案：角色分型与窄语义模型
 
-> 状态：草案，待评审，2026-12-02  
-> 关系：替代当前 `Message { role, content: Vec<ContentPart> }` 弱类型 IR  
+> 状态：已采纳并实施，2026-12-02  
+> 关系：替代旧 `Message { role, content: Vec<ContentPart> }` 弱类型 IR  
 > 历史背景：[LLM 上下文协议与 Rust 中间表示设计](./LLM上下文协议与Rust中间表示设计.md)、[LLM 中间表示双向编解码设计方向](./LLM中间表示双向编解码设计方向.md)  
 > 当前实现：[LLM 层实现状态](./llm-implementation-status.md)
 
@@ -485,3 +485,26 @@ for text in response.message.texts() {
 6. 是否允许多个连续 assistant 消息，还是要求合并成一个 assistant turn？
 7. 是否需要在 v1 就加 `MessageOptions`，还是等 prompt caching 真正使用再加？
 8. `ChatResponse` 是否需要多候选；当前按单 assistant message 设计。
+
+## 15. 实施结果（2026-12-02）
+
+第 14 节问题全部按推荐方向落地：
+
+1. system 指令使用 `Message::System`；`ChatRequest.system` 已删除。
+2. `ToolResult.content` 保持字符串，`ToolResultStatus` 继续表达成功/失败。
+3. `ProviderPart` 放在 `UserPart` / `AssistantPart` 内，不做消息级 sidecar。
+4. 不新增 `ToolCall.raw_arguments`。
+5. 暂不新增 `AssistantPart::Binary`；从 genai 解码到 assistant binary 时显式报错。
+6. 允许多条连续 assistant 消息。
+7. v1 保留 `MessageOptions`。
+8. `ChatResponse` 只支持一个 `AssistantMessage`。
+
+实现落点：
+
+- `src/domain/conversation.rs`：角色分型 `Message`、`SystemMessage`、`UserMessage`、`AssistantMessage`、`ToolMessage`，以及 `UserPart` / `AssistantPart`。
+- `src/infrastructure/genai.rs`：按角色映射，非法角色内容显式返回 `ConversionError::InvalidRoleContent`；`reasoning_content` 归一化为 `AssistantPart::Reasoning` 且不重复追加。
+- `src/domain/agent/validator.rs`：只遍历消息角色和工具 ID，不再遍历通用 content part。
+- `src/application/agent_actor.rs`：直接持久化 `AssistantMessage`，工具调用不再从通用 part 中提取。
+- `src/adapters/output/print.rs`：通过 `AssistantMessage::texts()` 输出。
+- `tests/conversation_ir.rs`：冻结角色 tagged v1 JSON，覆盖 reasoning 归一化、assistant binary 错误和 genai 往返。
+- `CONVERSATION_IR_VERSION = 1` 已加入 domain；完整持久化 wrapper 仍留到 SQLite/event log/outbox 阶段。

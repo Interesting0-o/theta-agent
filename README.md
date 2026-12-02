@@ -13,7 +13,7 @@
 - **统一入站事件**：`UserInput`、LLM 完成/失败、工具结果/失败统一为 `ContextEvent`，AgentActor 只保留一个订阅和一条有序事件流。
 - **无状态 LLM 请求处理器**：`LlmRequestHandler` 只消费 `LLMRequest`、通过 `LlmService` 调用模型并发布 `ContextEvent::LLMCompleted`，不保存会话历史。
 - **effect 失败回传**：LLM 失败发布 `LLMFailed`，工具失败发布 `ToolCallFailed`；失败作为结果回到 Agent 和输出适配器，不只进入死信队列。
-- **domain 会话 IR**：消息、内容块、工具调用/结果、请求/响应使用 theta 自有类型；genai 只作为厂商适配器，映射集中在 `infrastructure/genai.rs`。
+- **domain 角色分型 IR**：System/User/Assistant/Tool 各自限定内容类型，工具调用/结果、请求/响应使用 theta 自有类型；genai 只作为厂商适配器，映射集中在 `infrastructure/genai.rs`。
 - **统一 LLM 接入**：`LlmService` 负责配置、上下文校验和模型调用；厂商协议、认证和端点仍由 `genai` 承担。
 - **可拆分的输出适配器**：`PrintOutput` 消费 `ContextEvent`，负责终端输出。
 - **应用生命周期**：`TaskGroup` 统一登记、取消和 join 后台任务；`App` 负责装配、驱动 Producer 与关闭运行时。

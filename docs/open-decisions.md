@@ -1,6 +1,6 @@
 # 待决策清单
 
-状态：部分已决，2026-12-01。  
+状态：部分已决，2026-12-02。  
 相关文档：[基础设施调研结论](./infrastructure-findings.md)、[Coding Agent 架构设计](./agent-architecture.md)。
 
 本文只记录**尚未拍板**的内容。每条包含背景、选项、当前倾向（未定）、决定前需要的信息和影响面。  
@@ -25,6 +25,7 @@
 | D11 | LLM 协议层：自研 vs genai | P0 | genai 0.7.6 + 薄隔离 | `Cargo.toml`、`service/llm.rs`、配置文档 |
 | D12 | 会话/事件模型：自研 IR vs genai 抽象 | P0 | 直接采用 genai 类型（D13 部分反转） | `domain/agent`、`application/`、`tests` |
 | D13 | 领域会话 IR：genai 类型 vs 自有 IR | P0 | 已落地自有会话 IR，genai 仅作适配器 | `domain`、`service/llm`、`infrastructure/genai`、事件与持久化 |
+| D14 | 会话 IR 角色分型 | P0 | 已落地 | `domain/conversation`、validator、genai 映射、测试 |
 
 优先级含义：
 
@@ -495,3 +496,25 @@ D3（Checkpoint 范围）
 - 影响：`src/domain/agent/state.rs`、`src/domain/events/agent.rs`、`src/domain/agent/validator.rs`、`src/service/llm.rs`、`src/infrastructure/`、`tests/`、`docs/llm-implementation-status.md`、`docs/runtime-architecture.md`。
 - 实现（2026-12-02）：`domain/conversation.rs` 定义 `Message` / `ContentPart` / `ToolCall` / `ToolResult` / `ChatRequest` / `ChatResponse` 等类型；`infrastructure/genai.rs` 负责双向映射；`ToolResult.status` 表达成功/失败；domain 边界由 `tests/domain_boundary.rs` 守护。
 - 后续：进入 SQLite/checkpoint 前补 IR schema 版本与迁移策略；真实 provider 录制回放仍待补。
+- 后续（2026-12-02）：D14 将 `Message` / `ContentPart` 进一步替换为角色分型 `Message` / `UserPart` / `AssistantPart`。
+
+### D14: domain 会话 IR 改为角色分型
+
+- 日期：2026-12-02
+- 状态：accepted（已落地）
+- 决定：把 `Message { role, content: Vec<ContentPart> }` 替换为 `Message::System / User / Assistant / Tool` 角色分型 IR；每个角色只允许合法内容类型，`ChatRequest.system` 删除，system 指令统一为 `Message::System`。
+- 理由：
+  - 弱类型 IR 允许 system 带 tool call、user 带 tool result 等非法组合，问题只能在运行期发现。
+  - 类型分型后，`AgentActor`、`ContextValidator`、`PrintOutput` 和 genai adapter 不再重复遍历通用 part。
+  - 当前 IR 尚未落盘，可以直接冻结强类型 v1，避免先持久化弱类型 JSON 再迁移。
+- 备选：
+  - 保持弱类型 IR：映射简单，但非法组合和持久化风险继续存在。
+  - 恢复旧 `ContextItem` 序列：顺序最强，但会重新引入 `ItemMeta`、`ProviderState`、`ContextCompiler` 等过重结构。
+- 边界：
+  - 保留 provider opaque 入口 `ProviderPart`，但不把厂商私有字段结构化进 domain。
+  - 不引入 `ContextCompiler`、`ConversionReport` 或每厂商 Codec；协议差异继续由 genai 承担。
+  - `ToolResult.content` 保持字符串；`ToolResultStatus` 表达成功/失败。
+- 影响：`src/domain/conversation.rs`、`src/infrastructure/genai.rs`、`src/domain/agent/validator.rs`、`src/application/agent_actor.rs`、`src/adapters/output/print.rs`、`tests/`。
+- 后续：
+  - 进入 SQLite/checkpoint 前补 `CONVERSATION_IR_VERSION` 对应的持久化 wrapper、golden fixtures 和迁移入口。
+  - 真实 provider 录制回放仍需覆盖 reasoning 顺序、tool result 状态和 provider opaque 内容。
