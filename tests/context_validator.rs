@@ -1,11 +1,11 @@
 use serde_json::json;
 use theta::domain::agent::validator::ContextValidator;
 use theta::domain::conversation::{
-    ContentPart, Message, MessageContent, ToolCall, ToolResult, ToolResultStatus,
+    AssistantMessage, AssistantPart, Message, ToolCall, ToolResult, ToolResultStatus,
 };
 
 fn tool_call(id: &str) -> Message {
-    Message::assistant(MessageContent::from_parts(vec![ContentPart::ToolCall(
+    Message::assistant(AssistantMessage::new(vec![AssistantPart::ToolCall(
         ToolCall::new(id, "echo", json!({})),
     )]))
 }
@@ -41,6 +41,12 @@ fn validator_rejects_missing_tool_response() {
 #[test]
 fn validator_rejects_new_user_input_while_call_is_pending() {
     let messages = vec![tool_call("call_1"), Message::user("next")];
+    assert!(ContextValidator.validate(&messages).is_err());
+}
+
+#[test]
+fn validator_rejects_new_system_input_while_call_is_pending() {
+    let messages = vec![tool_call("call_1"), Message::system("next")];
     assert!(ContextValidator.validate(&messages).is_err());
 }
 

@@ -68,19 +68,10 @@ impl AgentActor {
                 };
 
                 let mut state = current.clone();
-                let ChatResponse {
-                    content,
-                    reasoning_content,
-                    ..
-                } = *event.response;
-                let calls: Vec<ToolCall> = content.tool_calls().into_iter().cloned().collect();
-                let contains_reasoning = content.contains_reasoning_content();
-                let mut assistant = Message::assistant(content);
-                if !contains_reasoning {
-                    assistant = assistant.with_reasoning_content(reasoning_content);
-                }
-                if !assistant.content.is_empty() {
-                    state.context.push(assistant);
+                let ChatResponse { message, .. } = *event.response;
+                let calls: Vec<ToolCall> = message.tool_calls().into_iter().cloned().collect();
+                if !message.is_empty() {
+                    state.context.push(Message::Assistant(message));
                 }
 
                 let mut transition = StateTransition::new(state);

@@ -9,16 +9,18 @@
 //!   [`ToolResultStatus::Success`]。
 //! - provider opaque 内容需要 provider 和 model 同时存在才能还原 `ModelIden`；
 //!   缺失时返回显式错误，而不是静默丢弃。
+//! - 角色分型禁止把工具调用写进 user 消息，也禁止把普通文本写进 tool 消息；
+//!   从 genai 解码到非法组合时返回显式错误。
 
 use genai::adapter::AdapterKind;
 use genai::chat as g;
 use genai::{ModelIden, ModelName};
 
 use crate::domain::conversation::{
-    self as domain, Binary, BinarySource, CacheControl, ChatRequest, ChatResponse,
-    CompletionTokensDetails, ContentPart, Message, MessageContent, MessageOptions, ModelId,
-    PromptTokensDetails, ProviderPart, Role, StopReason, ToolCall, ToolName, ToolResult,
-    ToolResultStatus, ToolSpec, Usage,
+    self as domain, AssistantMessage, AssistantPart, Binary, BinarySource, CacheControl,
+    ChatRequest, ChatResponse, CompletionTokensDetails, Message, MessageOptions, ModelId,
+    PromptTokensDetails, ProviderPart, StopReason, SystemMessage, ToolCall, ToolMessage, ToolName,
+    ToolResult, ToolResultStatus, ToolSpec, Usage, UserMessage, UserPart,
 };
 
 /// domain ↔ genai 映射错误。
@@ -32,6 +34,13 @@ pub enum ConversionError {
     MissingModel(String),
     /// 需要回放/编码的响应没有模型标识。
     MissingModelId,
+    /// genai 内容类型与该消息角色不兼容。
+    InvalidRoleContent {
+        /// 消息角色。
+        role: &'static str,
+        /// genai 内容类型。
+        content: &'static str,
+    },
 }
 
 impl std::fmt::Display for ConversionError {
@@ -53,13 +62,23 @@ impl std::fmt::Display for ConversionError {
                 )
             }
             Self::MissingModelId => write!(f, "chat response has no model identifier"),
+            Self::InvalidRoleContent { role, content } => {
+                write!(f, "invalid content `{content}` for {role} message")
+            }
         }
     }
 }
 
 impl std::error::Error for ConversionError {}
 
+fn invalid_content(role: &'static str, content: &'static str) -> ConversionError {
+    ConversionError::InvalidRoleContent { role, content }
+}
+
 /// 把 domain 请求编码为 genai 请求。
+///
+/// system 指令作为普通 `role=system` 消息发送，不再写入 genai 的顶层
+/// `system` 字段。
 pub fn request_to_genai(request: &ChatRequest) -> Result<g::ChatRequest, ConversionError> {
     let messages = request
         .messages
@@ -79,7 +98,7 @@ pub fn request_to_genai(request: &ChatRequest) -> Result<g::ChatRequest, Convers
     };
 
     Ok(g::ChatRequest {
-        system: request.system.clone(),
+        system: None,
         messages,
         tools,
         previous_response_id: request.previous_response_id.clone(),
@@ -88,14 +107,17 @@ pub fn request_to_genai(request: &ChatRequest) -> Result<g::ChatRequest, Convers
 }
 
 /// 把 genai 请求解码为 domain 请求。
-pub fn request_from_genai(request: g::ChatRequest) -> ChatRequest {
-    ChatRequest {
-        system: request.system,
-        messages: request
-            .messages
-            .into_iter()
-            .map(message_from_genai)
-            .collect(),
+pub fn request_from_genai(request: g::ChatRequest) -> Result<ChatRequest, ConversionError> {
+    let mut messages = Vec::new();
+    if let Some(system) = request.system {
+        messages.push(Message::system(system));
+    }
+    for message in request.messages {
+        messages.push(message_from_genai(message)?);
+    }
+
+    Ok(ChatRequest {
+        messages,
         tools: request
             .tools
             .unwrap_or_default()
@@ -104,117 +126,224 @@ pub fn request_from_genai(request: g::ChatRequest) -> ChatRequest {
             .collect(),
         previous_response_id: request.previous_response_id,
         store: request.store,
-    }
+    })
 }
 
 /// 把 domain 消息编码为 genai 消息。
 pub fn message_to_genai(message: &Message) -> Result<g::ChatMessage, ConversionError> {
+    let (role, content, options) = match message {
+        Message::System(message) => (
+            g::ChatRole::System,
+            g::MessageContent::from_parts(vec![g::ContentPart::Text(message.text.clone())]),
+            message.options.as_ref(),
+        ),
+        Message::User(message) => (
+            g::ChatRole::User,
+            g::MessageContent::from_parts(
+                message
+                    .parts
+                    .iter()
+                    .map(user_part_to_genai)
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+            message.options.as_ref(),
+        ),
+        Message::Assistant(message) => (
+            g::ChatRole::Assistant,
+            g::MessageContent::from_parts(
+                message
+                    .parts
+                    .iter()
+                    .map(assistant_part_to_genai)
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+            message.options.as_ref(),
+        ),
+        Message::Tool(message) => (
+            g::ChatRole::Tool,
+            g::MessageContent::from_parts(
+                message
+                    .results
+                    .iter()
+                    .map(|result| g::ContentPart::ToolResponse(tool_result_to_genai(result)))
+                    .collect::<Vec<_>>(),
+            ),
+            message.options.as_ref(),
+        ),
+    };
+
     Ok(g::ChatMessage {
-        role: role_to_genai(message.role),
-        content: content_to_genai(&message.content)?,
-        options: message.options.as_ref().map(message_options_to_genai),
+        role,
+        content,
+        options: options.map(message_options_to_genai),
     })
 }
 
 /// 把 genai 消息解码为 domain 消息。
-pub fn message_from_genai(message: g::ChatMessage) -> Message {
-    Message {
-        role: role_from_genai(message.role),
-        content: content_from_genai(message.content),
-        options: message.options.map(message_options_from_genai),
+pub fn message_from_genai(message: g::ChatMessage) -> Result<Message, ConversionError> {
+    let options = message.options.map(message_options_from_genai);
+
+    match message.role {
+        g::ChatRole::System => {
+            let mut texts = Vec::new();
+            for part in message.content.into_parts() {
+                match part {
+                    g::ContentPart::Text(text) => texts.push(text),
+                    other => return Err(invalid_content("system", content_part_name(&other))),
+                }
+            }
+            Ok(Message::System(SystemMessage {
+                text: texts.join("\n"),
+                options,
+            }))
+        }
+        g::ChatRole::User => {
+            let mut parts = Vec::new();
+            for part in message.content.into_parts() {
+                parts.push(match part {
+                    g::ContentPart::Text(text) => UserPart::Text(text),
+                    g::ContentPart::Binary(binary) => UserPart::Binary(binary_from_genai(binary)),
+                    g::ContentPart::Custom(part) => {
+                        UserPart::Provider(provider_part_from_genai(part))
+                    }
+                    other => return Err(invalid_content("user", content_part_name(&other))),
+                });
+            }
+            Ok(Message::User(UserMessage { parts, options }))
+        }
+        g::ChatRole::Assistant => {
+            let mut parts = Vec::new();
+            for part in message.content.into_parts() {
+                parts.push(assistant_part_from_genai(part)?);
+            }
+            Ok(Message::Assistant(AssistantMessage { parts, options }))
+        }
+        g::ChatRole::Tool => {
+            let mut results = Vec::new();
+            for part in message.content.into_parts() {
+                match part {
+                    g::ContentPart::ToolResponse(result) => {
+                        results.push(tool_result_from_genai(result));
+                    }
+                    other => return Err(invalid_content("tool", content_part_name(&other))),
+                }
+            }
+            Ok(Message::Tool(ToolMessage { results, options }))
+        }
     }
 }
 
-/// 把 domain 内容编码为 genai 内容。
-pub fn content_to_genai(content: &MessageContent) -> Result<g::MessageContent, ConversionError> {
-    let parts = content
-        .parts()
-        .iter()
-        .map(content_part_to_genai)
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(g::MessageContent::from_parts(parts))
-}
-
-/// 把 genai 内容解码为 domain 内容。
-pub fn content_from_genai(content: g::MessageContent) -> MessageContent {
-    MessageContent::from_parts(
-        content
-            .into_parts()
-            .into_iter()
-            .map(content_part_from_genai)
-            .collect::<Vec<_>>(),
-    )
-}
-
 /// 把 domain 响应解码为可持久化类型。
-pub fn response_from_genai(response: g::ChatResponse) -> ChatResponse {
-    ChatResponse {
-        content: content_from_genai(response.content),
-        reasoning_content: response.reasoning_content,
+pub fn response_from_genai(response: g::ChatResponse) -> Result<ChatResponse, ConversionError> {
+    let mut parts = Vec::new();
+    for part in response.content.into_parts() {
+        parts.push(assistant_part_from_genai(part)?);
+    }
+
+    if let Some(reasoning) = response.reasoning_content
+        && !parts
+            .iter()
+            .any(|part| matches!(part, AssistantPart::Reasoning(_)))
+    {
+        parts.push(AssistantPart::Reasoning(reasoning));
+    }
+
+    Ok(ChatResponse {
+        message: AssistantMessage::new(parts),
         model: Some(model_id_from_genai(response.model_iden)),
         provider_model: Some(model_id_from_genai(response.provider_model_iden)),
         stop_reason: response.stop_reason.map(stop_reason_from_genai),
         usage: usage_from_genai(response.usage),
         raw_body: response.captured_raw_body,
         response_id: response.response_id,
-    }
+    })
 }
 
 /// 把 domain 响应编码为 genai 响应。
 pub fn response_to_genai(response: ChatResponse) -> Result<g::ChatResponse, ConversionError> {
-    let model_iden = response
-        .model
+    let ChatResponse {
+        message,
+        model,
+        provider_model,
+        stop_reason,
+        usage,
+        raw_body,
+        response_id,
+    } = response;
+
+    let model_iden = model
         .as_ref()
         .ok_or(ConversionError::MissingModelId)
         .and_then(model_id_to_genai)?;
-    let provider_model_iden = response
-        .provider_model
+    let provider_model_iden = provider_model
         .as_ref()
         .map(model_id_to_genai)
         .transpose()?
         .unwrap_or_else(|| model_iden.clone());
+    let content = g::MessageContent::from_parts(
+        message
+            .parts
+            .iter()
+            .map(assistant_part_to_genai)
+            .collect::<Result<Vec<_>, _>>()?,
+    );
 
     Ok(g::ChatResponse {
-        content: content_to_genai(&response.content)?,
-        reasoning_content: response.reasoning_content,
+        content,
+        reasoning_content: None,
         model_iden,
         provider_model_iden,
-        stop_reason: response.stop_reason.map(stop_reason_to_genai),
-        usage: usage_to_genai(response.usage),
-        captured_raw_body: response.raw_body,
-        response_id: response.response_id,
+        stop_reason: stop_reason.map(stop_reason_to_genai),
+        usage: usage_to_genai(usage),
+        captured_raw_body: raw_body,
+        response_id,
     })
 }
 
-fn content_part_to_genai(part: &ContentPart) -> Result<g::ContentPart, ConversionError> {
+fn content_part_name(part: &g::ContentPart) -> &'static str {
     match part {
-        ContentPart::Text(text) => Ok(g::ContentPart::Text(text.clone())),
-        ContentPart::Binary(binary) => Ok(g::ContentPart::Binary(binary_to_genai(binary))),
-        ContentPart::ToolCall(call) => Ok(g::ContentPart::ToolCall(tool_call_to_genai(call))),
-        ContentPart::ToolResult(result) => {
-            Ok(g::ContentPart::ToolResponse(tool_result_to_genai(result)))
-        }
-        ContentPart::Reasoning(reasoning) => {
-            Ok(g::ContentPart::ReasoningContent(reasoning.clone()))
-        }
-        ContentPart::ThoughtSignature(signature) => {
-            Ok(g::ContentPart::ThoughtSignature(signature.clone()))
-        }
-        ContentPart::Provider(part) => Ok(g::ContentPart::Custom(provider_part_to_genai(part)?)),
+        g::ContentPart::Text(_) => "text",
+        g::ContentPart::Binary(_) => "binary",
+        g::ContentPart::ToolCall(_) => "tool_call",
+        g::ContentPart::ToolResponse(_) => "tool_response",
+        g::ContentPart::ReasoningContent(_) => "reasoning",
+        g::ContentPart::ThoughtSignature(_) => "thought_signature",
+        g::ContentPart::Custom(_) => "provider",
     }
 }
 
-fn content_part_from_genai(part: g::ContentPart) -> ContentPart {
+fn user_part_to_genai(part: &UserPart) -> Result<g::ContentPart, ConversionError> {
     match part {
-        g::ContentPart::Text(text) => ContentPart::Text(text),
-        g::ContentPart::Binary(binary) => ContentPart::Binary(binary_from_genai(binary)),
-        g::ContentPart::ToolCall(call) => ContentPart::ToolCall(tool_call_from_genai(call)),
-        g::ContentPart::ToolResponse(result) => {
-            ContentPart::ToolResult(tool_result_from_genai(result))
+        UserPart::Text(text) => Ok(g::ContentPart::Text(text.clone())),
+        UserPart::Binary(binary) => Ok(g::ContentPart::Binary(binary_to_genai(binary))),
+        UserPart::Provider(part) => Ok(g::ContentPart::Custom(provider_part_to_genai(part)?)),
+    }
+}
+
+fn assistant_part_to_genai(part: &AssistantPart) -> Result<g::ContentPart, ConversionError> {
+    match part {
+        AssistantPart::Text(text) => Ok(g::ContentPart::Text(text.clone())),
+        AssistantPart::Reasoning(reasoning) => {
+            Ok(g::ContentPart::ReasoningContent(reasoning.clone()))
         }
-        g::ContentPart::ReasoningContent(reasoning) => ContentPart::Reasoning(reasoning),
-        g::ContentPart::ThoughtSignature(signature) => ContentPart::ThoughtSignature(signature),
-        g::ContentPart::Custom(part) => ContentPart::Provider(provider_part_from_genai(part)),
+        AssistantPart::ThoughtSignature(signature) => {
+            Ok(g::ContentPart::ThoughtSignature(signature.clone()))
+        }
+        AssistantPart::ToolCall(call) => Ok(g::ContentPart::ToolCall(tool_call_to_genai(call))),
+        AssistantPart::Provider(part) => Ok(g::ContentPart::Custom(provider_part_to_genai(part)?)),
+    }
+}
+
+fn assistant_part_from_genai(part: g::ContentPart) -> Result<AssistantPart, ConversionError> {
+    match part {
+        g::ContentPart::Text(text) => Ok(AssistantPart::Text(text)),
+        g::ContentPart::ReasoningContent(reasoning) => Ok(AssistantPart::Reasoning(reasoning)),
+        g::ContentPart::ThoughtSignature(signature) => {
+            Ok(AssistantPart::ThoughtSignature(signature))
+        }
+        g::ContentPart::ToolCall(call) => Ok(AssistantPart::ToolCall(tool_call_from_genai(call))),
+        g::ContentPart::Custom(part) => Ok(AssistantPart::Provider(provider_part_from_genai(part))),
+        other => Err(invalid_content("assistant", content_part_name(&other))),
     }
 }
 
@@ -382,24 +511,6 @@ fn cache_control_from_genai(cache: g::CacheControl) -> CacheControl {
         g::CacheControl::Ephemeral5m => CacheControl::Ephemeral5m,
         g::CacheControl::Ephemeral1h => CacheControl::Ephemeral1h,
         g::CacheControl::Ephemeral24h => CacheControl::Ephemeral24h,
-    }
-}
-
-fn role_to_genai(role: Role) -> g::ChatRole {
-    match role {
-        Role::System => g::ChatRole::System,
-        Role::User => g::ChatRole::User,
-        Role::Assistant => g::ChatRole::Assistant,
-        Role::Tool => g::ChatRole::Tool,
-    }
-}
-
-fn role_from_genai(role: g::ChatRole) -> Role {
-    match role {
-        g::ChatRole::System => Role::System,
-        g::ChatRole::User => Role::User,
-        g::ChatRole::Assistant => Role::Assistant,
-        g::ChatRole::Tool => Role::Tool,
     }
 }
 

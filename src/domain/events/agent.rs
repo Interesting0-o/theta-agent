@@ -31,8 +31,8 @@ impl Event for LLMRequest {}
 
 /// 一次 LLM 调用完成事件。
 ///
-/// 响应中的消息由 `AgentActor` 按原顺序追加到上下文；工具调用和推理
-/// 内容不能在这里被扁平化。
+/// 响应中的 `AssistantMessage` 由 `AgentActor` 按原顺序追加到上下文；
+/// 工具调用和推理内容不能在这里被扁平化。
 #[derive(Clone)]
 pub struct LLMCompleted {
     /// domain 补全响应；装箱避免 `ContextEvent` 被单个大响应撑大。
@@ -63,7 +63,7 @@ impl Event for LLMFailed {
 
 /// 请求工具节点执行模型给出的工具调用。
 ///
-/// 由 `AgentActor` 在持久化包含工具调用的 Item 之后发布，
+/// 由 `AgentActor` 在持久化包含工具调用的 assistant 消息之后发布，
 /// 保证工具结果回到状态时对应的调用已经落库。
 pub struct ToolCallRequest {
     /// 本次需要执行的工具调用。

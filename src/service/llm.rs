@@ -131,7 +131,7 @@ impl LlmService {
             .exec_chat(ModelSpec::Iden(self.model.clone()), request, None)
             .await
             .map_err(LlmServiceError::Model)?;
-        Ok(response_from_genai(response))
+        Ok(response_from_genai(response)?)
     }
 }
 

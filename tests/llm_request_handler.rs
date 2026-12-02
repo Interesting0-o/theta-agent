@@ -65,7 +65,7 @@ async fn llm_request_handler_publishes_completed_event_without_history() {
 
     let (response, envelope) = &seen[0];
     assert_eq!(response.response_id, None);
-    assert_eq!(response.content.texts(), vec!["hello from mock"]);
+    assert_eq!(response.message.texts(), vec!["hello from mock"]);
     assert_eq!(response.usage.total_tokens, Some(3));
 
     assert_eq!(envelope.scope, scope);

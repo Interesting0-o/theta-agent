@@ -6,10 +6,7 @@ use theta::runtime::Dispatcher;
 use theta::service::mailbox::StateTransition;
 
 fn message_text(message: &Message) -> &str {
-    message
-        .content
-        .first_text()
-        .expect("expected one text part")
+    message.first_text().expect("expected one text part")
 }
 
 #[tokio::test]
@@ -42,12 +39,7 @@ async fn concurrent_operations_on_same_state_are_serialized() {
     let contents: Vec<&str> = state
         .context
         .iter()
-        .map(|message| {
-            message
-                .content
-                .first_text()
-                .expect("expected one text part")
-        })
+        .map(|message| message.first_text().expect("expected one text part"))
         .collect();
     assert!(contents.contains(&"first"));
     assert!(contents.contains(&"second"));

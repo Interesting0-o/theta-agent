@@ -7,7 +7,7 @@ use theta::application::agent_actor::AgentActor;
 use theta::application::handlers::tool_call::ToolCallHandler;
 use theta::bootstrap;
 use theta::domain::conversation::{
-    ChatResponse, ContentPart, Message, MessageContent, Role, StopReason, ToolCall,
+    AssistantMessage, AssistantPart, ChatResponse, Message, Role, StopReason, ToolCall,
 };
 use theta::domain::events::agent::{
     ContextEvent, LLMCompleted, LLMFailed, LLMRequest, ToolCallFailed, ToolCallRequest, UserInput,
@@ -19,31 +19,28 @@ fn tool_call(id: &str) -> ToolCall {
     ToolCall::new(id, "echo", json!({}))
 }
 
-fn response(content: MessageContent, stop_reason: StopReason) -> ChatResponse {
-    let mut response = ChatResponse::new(content);
+fn response(parts: Vec<AssistantPart>, stop_reason: StopReason) -> ChatResponse {
+    let mut response = ChatResponse::new(AssistantMessage::new(parts));
     response.stop_reason = Some(stop_reason);
     response
 }
 
 fn tool_call_response(id: &str) -> ChatResponse {
     response(
-        MessageContent::from_parts(vec![ContentPart::ToolCall(tool_call(id))]),
+        vec![AssistantPart::ToolCall(tool_call(id))],
         StopReason::ToolCall("tool_calls".to_string()),
     )
 }
 
 fn text_response(text: &str) -> ChatResponse {
     response(
-        MessageContent::from_text(text),
+        vec![AssistantPart::Text(text.to_string())],
         StopReason::Completed("stop".to_string()),
     )
 }
 
 fn user_text(message: &Message) -> &str {
-    message
-        .content
-        .first_text()
-        .expect("expected one text part")
+    message.first_text().expect("expected one text part")
 }
 
 struct ScriptedLlm {
@@ -135,7 +132,7 @@ async fn user_input_updates_state_and_publishes_llm_request() {
         .unwrap()
         .expect("state saved");
     assert_eq!(state.context.len(), 1);
-    assert_eq!(state.context[0].role, Role::User);
+    assert_eq!(state.context[0].role(), Role::User);
     assert_eq!(user_text(&state.context[0]), "hello");
 
     let seen = recorder.seen.lock().unwrap();
@@ -208,7 +205,7 @@ async fn llm_completed_with_tool_calls_persists_message_then_publishes_request()
         .unwrap()
         .expect("state saved");
     assert_eq!(state.context.len(), 1);
-    let calls = state.context[0].content.tool_calls();
+    let calls = state.context[0].tool_calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].call_id, "call_1");
 
@@ -252,13 +249,13 @@ async fn tool_call_loop_appends_results_before_next_llm_request() {
         .unwrap()
         .expect("state saved");
     assert_eq!(state.context.len(), 4);
-    assert_eq!(state.context[0].role, Role::User);
-    assert_eq!(state.context[1].content.tool_calls()[0].call_id, "call_1");
-    assert_eq!(state.context[2].role, Role::Tool);
-    let tool_responses = state.context[2].content.tool_results();
+    assert_eq!(state.context[0].role(), Role::User);
+    assert_eq!(state.context[1].tool_calls()[0].call_id, "call_1");
+    assert_eq!(state.context[2].role(), Role::Tool);
+    let tool_responses = state.context[2].tool_results();
     assert_eq!(tool_responses.len(), 1);
     assert_eq!(tool_responses[0].call_id, "call_1");
-    assert_eq!(state.context[3].content.texts(), vec!["done"]);
+    assert_eq!(state.context[3].texts(), vec!["done"]);
 }
 
 #[tokio::test]
@@ -296,8 +293,8 @@ async fn concurrent_agent_events_are_serialized_by_mailbox() {
         .unwrap()
         .expect("state saved");
     assert_eq!(state.context.len(), 2);
-    assert!(state.context.iter().any(|m| m.role == Role::User));
-    assert!(state.context.iter().any(|m| m.role == Role::Assistant));
+    assert!(state.context.iter().any(|m| m.role() == Role::User));
+    assert!(state.context.iter().any(|m| m.role() == Role::Assistant));
 }
 
 #[tokio::test]
@@ -341,8 +338,8 @@ async fn tool_failure_becomes_observation_before_next_llm_request() {
         .unwrap()
         .expect("state saved");
     assert_eq!(state.context.len(), 2);
-    assert_eq!(state.context[1].role, Role::Tool);
-    let responses = state.context[1].content.tool_results();
+    assert_eq!(state.context[1].role(), Role::Tool);
+    let responses = state.context[1].tool_results();
     assert_eq!(responses.len(), 1);
     assert_eq!(responses[0].call_id, "call_1");
     assert!(responses[0].content.contains("disk full"));

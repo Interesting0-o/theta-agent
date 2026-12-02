@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::fmt;
 
-use crate::domain::conversation::{ContentPart, Message, Role};
+use crate::domain::conversation::Message;
 
 /// 上下文结构校验错误。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,10 +29,10 @@ impl std::error::Error for ContextValidationError {}
 
 /// 校验 domain 消息序列的基础不变量。
 ///
-/// 只检查结构问题，不修改业务语义：
+/// 只检查跨消息结构问题，不修改业务语义：
 /// - 每个 ToolResult 必须引用一个已出现的 ToolCall；
 /// - ToolCall ID 不能重复；
-/// - 新的用户输入出现时不能遗留未完成的工具调用；
+/// - 新的 User/System 消息出现时不能遗留未完成的工具调用；
 /// - 上下文结束时不能遗留未完成的工具调用。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ContextValidator;
@@ -44,9 +44,9 @@ impl ContextValidator {
         let mut completed = HashSet::new();
 
         for message in messages {
-            for part in message.content.parts() {
-                match part {
-                    ContentPart::ToolCall(call) => {
+            match message {
+                Message::Assistant(assistant) => {
+                    for call in assistant.tool_calls() {
                         if pending.contains(&call.call_id) || completed.contains(&call.call_id) {
                             return Err(ContextValidationError::new(format!(
                                 "duplicate tool call id `{}`",
@@ -55,7 +55,9 @@ impl ContextValidator {
                         }
                         pending.insert(call.call_id.clone());
                     }
-                    ContentPart::ToolResult(result) => {
+                }
+                Message::Tool(tool) => {
+                    for result in &tool.results {
                         if !pending.remove(&result.call_id) {
                             return Err(ContextValidationError::new(format!(
                                 "tool result references unknown or completed call id `{}`",
@@ -64,16 +66,14 @@ impl ContextValidator {
                         }
                         completed.insert(result.call_id.clone());
                     }
-                    _ => {}
                 }
-            }
-
-            if message.role == Role::User
-                && let Some(call_id) = pending.iter().next()
-            {
-                return Err(ContextValidationError::new(format!(
-                    "new user input while tool call `{call_id}` is still pending"
-                )));
+                Message::User(_) | Message::System(_) => {
+                    if let Some(call_id) = pending.iter().next() {
+                        return Err(ContextValidationError::new(format!(
+                            "new user or system input while tool call `{call_id}` is still pending"
+                        )));
+                    }
+                }
             }
         }
 

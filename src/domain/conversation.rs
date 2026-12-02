@@ -2,9 +2,14 @@
 //!
 //! 该模块是 theta 持久化和事件使用的会话事实来源。厂商 SDK 类型只能出现在
 //! `infrastructure::genai` 的映射层，不能进入这里。
+//!
+//! 消息按角色分型：角色只允许自己合法的内容类型，非法组合无法构造。
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+/// 当前会话 IR 的 serde 版本。
+pub const CONVERSATION_IR_VERSION: u32 = 1;
 
 /// 会话消息角色。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -20,152 +25,183 @@ pub enum Role {
     Tool,
 }
 
+impl Role {
+    /// 返回稳定的角色字符串。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::User => "user",
+            Self::Assistant => "assistant",
+            Self::Tool => "tool",
+        }
+    }
+}
+
 /// 一条会话消息。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Message {
-    /// 消息角色。
-    pub role: Role,
-    /// 有序内容块。
-    pub content: MessageContent,
-    /// 可选的 provider-neutral 消息选项。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub options: Option<MessageOptions>,
+#[serde(tag = "role", rename_all = "snake_case")]
+pub enum Message {
+    /// 系统指令。
+    System(SystemMessage),
+    /// 用户输入。
+    User(UserMessage),
+    /// 模型输出。
+    Assistant(AssistantMessage),
+    /// 工具结果。
+    Tool(ToolMessage),
 }
 
 impl From<ToolCall> for Message {
     fn from(value: ToolCall) -> Self {
-        Self::assistant(MessageContent::from_tool_calls(vec![value]))
+        Self::Assistant(AssistantMessage::from_tool_calls(vec![value]))
     }
 }
 
 impl From<Vec<ToolCall>> for Message {
     fn from(value: Vec<ToolCall>) -> Self {
-        Self::assistant(MessageContent::from_tool_calls(value))
+        Self::Assistant(AssistantMessage::from_tool_calls(value))
     }
 }
 
 impl From<ToolResult> for Message {
     fn from(value: ToolResult) -> Self {
-        Self::tool(MessageContent::from_tool_results(vec![value]))
+        Self::Tool(ToolMessage::from_result(value))
     }
 }
 
 impl From<Vec<ToolResult>> for Message {
     fn from(value: Vec<ToolResult>) -> Self {
-        Self::tool(MessageContent::from_tool_results(value))
+        Self::Tool(ToolMessage::new(value))
     }
 }
 
 impl Message {
-    /// 使用角色和内容创建消息。
-    pub fn new(role: Role, content: impl Into<MessageContent>) -> Self {
-        Self {
-            role,
-            content: content.into(),
-            options: None,
-        }
-    }
-
     /// 创建 system 消息。
-    pub fn system(content: impl Into<MessageContent>) -> Self {
-        Self::new(Role::System, content)
+    pub fn system(text: impl Into<String>) -> Self {
+        Self::System(SystemMessage::new(text))
     }
 
-    /// 创建 user 消息。
-    pub fn user(content: impl Into<MessageContent>) -> Self {
-        Self::new(Role::User, content)
+    /// 创建只包含一条文本的 user 消息。
+    pub fn user(text: impl Into<String>) -> Self {
+        Self::User(UserMessage::from_text(text))
     }
 
-    /// 创建 assistant 消息。
-    pub fn assistant(content: impl Into<MessageContent>) -> Self {
-        Self::new(Role::Assistant, content)
+    /// 使用 user 内容块创建消息。
+    pub fn user_parts(parts: Vec<UserPart>) -> Self {
+        Self::User(UserMessage::new(parts))
     }
 
-    /// 创建 tool 消息。
-    pub fn tool(content: impl Into<MessageContent>) -> Self {
-        Self::new(Role::Tool, content)
+    /// 使用 assistant 消息创建消息。
+    pub fn assistant(message: AssistantMessage) -> Self {
+        Self::Assistant(message)
+    }
+
+    /// 创建只包含一个工具结果的 tool 消息。
+    pub fn tool(result: ToolResult) -> Self {
+        Self::Tool(ToolMessage::from_result(result))
+    }
+
+    /// 使用多个工具结果创建 tool 消息。
+    pub fn tool_batch(results: Vec<ToolResult>) -> Self {
+        Self::Tool(ToolMessage::new(results))
+    }
+
+    /// 当前消息角色。
+    pub fn role(&self) -> Role {
+        match self {
+            Self::System(_) => Role::System,
+            Self::User(_) => Role::User,
+            Self::Assistant(_) => Role::Assistant,
+            Self::Tool(_) => Role::Tool,
+        }
     }
 
     /// 附加消息选项。
     pub fn with_options(mut self, options: impl Into<MessageOptions>) -> Self {
-        self.options = Some(options.into());
-        self
-    }
-
-    /// 把可读推理内容追加为内容块。
-    pub fn with_reasoning_content(mut self, reasoning: Option<String>) -> Self {
-        if let Some(reasoning) = reasoning {
-            self.content.push(ContentPart::Reasoning(reasoning));
+        let options = Some(options.into());
+        match &mut self {
+            Self::System(message) => message.options = options,
+            Self::User(message) => message.options = options,
+            Self::Assistant(message) => message.options = options,
+            Self::Tool(message) => message.options = options,
         }
         self
     }
+
+    /// 收集当前消息中所有可读文本。
+    pub fn texts(&self) -> Vec<&str> {
+        match self {
+            Self::System(message) => vec![message.text.as_str()],
+            Self::User(message) => message.texts(),
+            Self::Assistant(message) => message.texts(),
+            Self::Tool(_) => Vec::new(),
+        }
+    }
+
+    /// 返回第一个可读文本。
+    pub fn first_text(&self) -> Option<&str> {
+        self.texts().into_iter().next()
+    }
+
+    /// 收集所有工具调用。
+    pub fn tool_calls(&self) -> Vec<&ToolCall> {
+        match self {
+            Self::Assistant(message) => message.tool_calls(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// 收集所有工具结果。
+    pub fn tool_results(&self) -> Vec<&ToolResult> {
+        match self {
+            Self::Tool(message) => message.results.iter().collect(),
+            _ => Vec::new(),
+        }
+    }
 }
 
-/// 消息内容容器。
+/// 系统指令消息。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct MessageContent {
-    parts: Vec<ContentPart>,
+pub struct SystemMessage {
+    /// 系统文本。
+    pub text: String,
+    /// 可选的 provider-neutral 消息选项。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<MessageOptions>,
 }
 
-impl MessageContent {
-    /// 创建只包含一个文本块的内容。
+impl SystemMessage {
+    /// 创建系统消息。
+    pub fn new(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            options: None,
+        }
+    }
+}
+
+/// 用户消息。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct UserMessage {
+    /// 有序用户内容块。
+    pub parts: Vec<UserPart>,
+    /// 可选的 provider-neutral 消息选项。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<MessageOptions>,
+}
+
+impl UserMessage {
+    /// 使用内容块创建用户消息。
+    pub fn new(parts: Vec<UserPart>) -> Self {
+        Self {
+            parts,
+            options: None,
+        }
+    }
+
+    /// 创建只包含一条文本的用户消息。
     pub fn from_text(text: impl Into<String>) -> Self {
-        Self {
-            parts: vec![ContentPart::Text(text.into())],
-        }
-    }
-
-    /// 使用内容块创建。
-    pub fn from_parts(parts: impl Into<Vec<ContentPart>>) -> Self {
-        Self {
-            parts: parts.into(),
-        }
-    }
-
-    /// 使用工具调用创建 assistant 内容。
-    pub fn from_tool_calls(calls: Vec<ToolCall>) -> Self {
-        Self::from_parts(
-            calls
-                .into_iter()
-                .map(ContentPart::ToolCall)
-                .collect::<Vec<_>>(),
-        )
-    }
-
-    /// 使用工具结果创建 tool 内容。
-    pub fn from_tool_results(results: Vec<ToolResult>) -> Self {
-        Self::from_parts(
-            results
-                .into_iter()
-                .map(ContentPart::ToolResult)
-                .collect::<Vec<_>>(),
-        )
-    }
-
-    /// 追加一个内容块。
-    pub fn push(&mut self, part: impl Into<ContentPart>) {
-        self.parts.push(part.into());
-    }
-
-    /// 追加多个内容块。
-    pub fn extend(&mut self, parts: impl IntoIterator<Item = ContentPart>) {
-        self.parts.extend(parts);
-    }
-
-    /// 获取所有内容块。
-    pub fn parts(&self) -> &[ContentPart] {
-        &self.parts
-    }
-
-    /// 获取可变内容块。
-    pub fn parts_mut(&mut self) -> &mut [ContentPart] {
-        &mut self.parts
-    }
-
-    /// 消费并返回内容块。
-    pub fn into_parts(self) -> Vec<ContentPart> {
-        self.parts
+        Self::new(vec![UserPart::Text(text.into())])
     }
 
     /// 当前是否没有内容块。
@@ -173,169 +209,161 @@ impl MessageContent {
         self.parts.is_empty()
     }
 
-    /// 内容块数量。
-    pub fn len(&self) -> usize {
-        self.parts.len()
-    }
-
     /// 收集所有文本块。
     pub fn texts(&self) -> Vec<&str> {
-        self.parts.iter().filter_map(ContentPart::as_text).collect()
+        self.parts
+            .iter()
+            .filter_map(|part| match part {
+                UserPart::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
     }
 
     /// 返回第一个文本块。
     pub fn first_text(&self) -> Option<&str> {
-        self.parts.iter().find_map(ContentPart::as_text)
+        self.texts().into_iter().next()
+    }
+}
+
+/// 模型输出消息。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AssistantMessage {
+    /// 有序 assistant 内容块。
+    pub parts: Vec<AssistantPart>,
+    /// 可选的 provider-neutral 消息选项。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<MessageOptions>,
+}
+
+impl AssistantMessage {
+    /// 使用内容块创建 assistant 消息。
+    pub fn new(parts: Vec<AssistantPart>) -> Self {
+        Self {
+            parts,
+            options: None,
+        }
+    }
+
+    /// 创建只包含一条文本的 assistant 消息。
+    pub fn from_text(text: impl Into<String>) -> Self {
+        Self::new(vec![AssistantPart::Text(text.into())])
+    }
+
+    /// 使用工具调用创建 assistant 消息。
+    pub fn from_tool_calls(calls: Vec<ToolCall>) -> Self {
+        Self::new(
+            calls
+                .into_iter()
+                .map(AssistantPart::ToolCall)
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    /// 当前是否没有内容块。
+    pub fn is_empty(&self) -> bool {
+        self.parts.is_empty()
+    }
+
+    /// 收集所有文本块。
+    pub fn texts(&self) -> Vec<&str> {
+        self.parts
+            .iter()
+            .filter_map(|part| match part {
+                AssistantPart::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// 返回第一个文本块。
+    pub fn first_text(&self) -> Option<&str> {
+        self.texts().into_iter().next()
     }
 
     /// 收集所有工具调用。
     pub fn tool_calls(&self) -> Vec<&ToolCall> {
         self.parts
             .iter()
-            .filter_map(ContentPart::as_tool_call)
+            .filter_map(|part| match part {
+                AssistantPart::ToolCall(call) => Some(call),
+                _ => None,
+            })
             .collect()
     }
 
-    /// 收集所有工具结果。
-    pub fn tool_results(&self) -> Vec<&ToolResult> {
-        self.parts
-            .iter()
-            .filter_map(ContentPart::as_tool_result)
-            .collect()
+    /// 返回第一个推理内容块。
+    pub fn reasoning(&self) -> Option<&str> {
+        self.parts.iter().find_map(|part| match part {
+            AssistantPart::Reasoning(reasoning) => Some(reasoning.as_str()),
+            _ => None,
+        })
     }
 
     /// 是否包含推理内容块。
-    pub fn contains_reasoning_content(&self) -> bool {
+    pub fn has_reasoning(&self) -> bool {
         self.parts
             .iter()
-            .any(|part| matches!(part, ContentPart::Reasoning(_)))
+            .any(|part| matches!(part, AssistantPart::Reasoning(_)))
     }
 }
 
-impl From<&str> for MessageContent {
-    fn from(value: &str) -> Self {
-        Self::from_text(value)
+/// 工具结果消息。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ToolMessage {
+    /// 有序工具结果。
+    pub results: Vec<ToolResult>,
+    /// 可选的 provider-neutral 消息选项。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<MessageOptions>,
+}
+
+impl ToolMessage {
+    /// 使用工具结果创建消息。
+    pub fn new(results: Vec<ToolResult>) -> Self {
+        Self {
+            results,
+            options: None,
+        }
+    }
+
+    /// 创建只包含一个工具结果的消息。
+    pub fn from_result(result: ToolResult) -> Self {
+        Self::new(vec![result])
+    }
+
+    /// 当前是否没有工具结果。
+    pub fn is_empty(&self) -> bool {
+        self.results.is_empty()
     }
 }
 
-impl From<String> for MessageContent {
-    fn from(value: String) -> Self {
-        Self::from_text(value)
-    }
-}
-
-impl From<ContentPart> for MessageContent {
-    fn from(value: ContentPart) -> Self {
-        Self::from_parts(vec![value])
-    }
-}
-
-impl From<Vec<ContentPart>> for MessageContent {
-    fn from(value: Vec<ContentPart>) -> Self {
-        Self::from_parts(value)
-    }
-}
-
-impl From<ToolCall> for MessageContent {
-    fn from(value: ToolCall) -> Self {
-        Self::from_tool_calls(vec![value])
-    }
-}
-
-impl From<Vec<ToolCall>> for MessageContent {
-    fn from(value: Vec<ToolCall>) -> Self {
-        Self::from_tool_calls(value)
-    }
-}
-
-impl From<ToolResult> for MessageContent {
-    fn from(value: ToolResult) -> Self {
-        Self::from_tool_results(vec![value])
-    }
-}
-
-impl From<Vec<ToolResult>> for MessageContent {
-    fn from(value: Vec<ToolResult>) -> Self {
-        Self::from_tool_results(value)
-    }
-}
-
-/// 单个内容块。
+/// 用户消息中的内容块。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "value", rename_all = "snake_case")]
-pub enum ContentPart {
+pub enum UserPart {
     /// 普通文本。
     Text(String),
     /// 二进制内容。
     Binary(Binary),
-    /// 模型发起的工具调用。
-    ToolCall(ToolCall),
-    /// 工具结果。
-    ToolResult(ToolResult),
-    /// 可读推理内容。
-    Reasoning(String),
-    /// 需要原样回放的 thought signature。
-    ThoughtSignature(String),
     /// 无法归一化的 provider 内容，仅原样透传。
     Provider(ProviderPart),
 }
 
-impl ContentPart {
-    /// 如果是文本块，返回文本。
-    pub fn as_text(&self) -> Option<&str> {
-        match self {
-            Self::Text(text) => Some(text),
-            _ => None,
-        }
-    }
-
-    /// 如果是工具调用，返回调用。
-    pub fn as_tool_call(&self) -> Option<&ToolCall> {
-        match self {
-            Self::ToolCall(call) => Some(call),
-            _ => None,
-        }
-    }
-
-    /// 如果是工具结果，返回结果。
-    pub fn as_tool_result(&self) -> Option<&ToolResult> {
-        match self {
-            Self::ToolResult(result) => Some(result),
-            _ => None,
-        }
-    }
-
-    /// 如果是二进制内容，返回内容。
-    pub fn as_binary(&self) -> Option<&Binary> {
-        match self {
-            Self::Binary(binary) => Some(binary),
-            _ => None,
-        }
-    }
-
-    /// 如果是推理内容，返回文本。
-    pub fn as_reasoning(&self) -> Option<&str> {
-        match self {
-            Self::Reasoning(reasoning) => Some(reasoning),
-            _ => None,
-        }
-    }
-
-    /// 如果是 thought signature，返回签名。
-    pub fn as_thought_signature(&self) -> Option<&str> {
-        match self {
-            Self::ThoughtSignature(signature) => Some(signature),
-            _ => None,
-        }
-    }
-
-    /// 如果是 provider opaque 内容，返回内容。
-    pub fn as_provider(&self) -> Option<&ProviderPart> {
-        match self {
-            Self::Provider(part) => Some(part),
-            _ => None,
-        }
-    }
+/// assistant 消息中的内容块。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
+pub enum AssistantPart {
+    /// 普通文本。
+    Text(String),
+    /// 可读推理内容。
+    Reasoning(String),
+    /// 需要原样回放的 thought signature。
+    ThoughtSignature(String),
+    /// 模型发起的工具调用。
+    ToolCall(ToolCall),
+    /// 无法归一化的 provider 内容，仅原样透传。
+    Provider(ProviderPart),
 }
 
 /// 二进制内容。
@@ -528,10 +556,7 @@ pub enum CacheControl {
 /// 一次模型请求。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ChatRequest {
-    /// 顶层 system 指令。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub system: Option<String>,
-    /// 有序会话消息。
+    /// 有序会话消息，system 指令也是其中一条消息。
     #[serde(default)]
     pub messages: Vec<Message>,
     /// 本次请求可用的工具。
@@ -554,23 +579,9 @@ impl ChatRequest {
         }
     }
 
-    /// 创建只包含 system 指令的请求。
-    pub fn from_system(system: impl Into<String>) -> Self {
-        Self {
-            system: Some(system.into()),
-            ..Self::default()
-        }
-    }
-
     /// 创建只包含一条 user 消息的请求。
     pub fn from_user(content: impl Into<String>) -> Self {
-        Self::new(vec![Message::user(content.into())])
-    }
-
-    /// 设置 system 指令。
-    pub fn with_system(mut self, system: impl Into<String>) -> Self {
-        self.system = Some(system.into());
-        self
+        Self::new(vec![Message::user(content)])
     }
 
     /// 设置工具列表。
@@ -649,11 +660,8 @@ pub enum ToolName {
 /// 一次模型响应。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ChatResponse {
-    /// assistant 内容块。
-    pub content: MessageContent,
-    /// provider 单独返回的可读推理内容。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reasoning_content: Option<String>,
+    /// assistant 输出消息。
+    pub message: AssistantMessage,
     /// 实际使用的模型。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<ModelId>,
@@ -675,27 +683,27 @@ pub struct ChatResponse {
 }
 
 impl ChatResponse {
-    /// 使用内容创建响应。
-    pub fn new(content: MessageContent) -> Self {
+    /// 使用 assistant 消息创建响应。
+    pub fn new(message: AssistantMessage) -> Self {
         Self {
-            content,
+            message,
             ..Self::default()
         }
     }
 
     /// 收集所有文本块。
     pub fn texts(&self) -> Vec<&str> {
-        self.content.texts()
+        self.message.texts()
     }
 
     /// 收集所有工具调用。
     pub fn tool_calls(&self) -> Vec<&ToolCall> {
-        self.content.tool_calls()
+        self.message.tool_calls()
     }
 
     /// 是否包含推理内容块。
-    pub fn contains_reasoning_content(&self) -> bool {
-        self.content.contains_reasoning_content()
+    pub fn has_reasoning(&self) -> bool {
+        self.message.has_reasoning()
     }
 }
 
