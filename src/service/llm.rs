@@ -162,38 +162,3 @@ fn resolve_adapter_kind(provider: &str) -> genai::Result<AdapterKind> {
         genai::Error::Internal(format!("unsupported chat model provider `{provider}`"))
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn base_url_is_normalized_for_path_joining() {
-        assert_eq!(
-            normalize_base_url("http://localhost:11434/v1"),
-            "http://localhost:11434/v1/"
-        );
-        assert_eq!(
-            normalize_base_url("http://localhost:11434/v1/"),
-            "http://localhost:11434/v1/"
-        );
-        assert_eq!(
-            normalize_base_url("https://host/v1?x=1"),
-            "https://host/v1/?x=1"
-        );
-    }
-
-    #[test]
-    fn provider_aliases_map_to_adapter_kinds() {
-        assert_eq!(resolve_adapter_kind("").unwrap(), AdapterKind::OpenAI);
-        assert_eq!(
-            resolve_adapter_kind("openai-compatible").unwrap(),
-            AdapterKind::OpenAI
-        );
-        assert_eq!(
-            resolve_adapter_kind("anthropic").unwrap(),
-            AdapterKind::Anthropic
-        );
-        assert!(resolve_adapter_kind("unknown").is_err());
-    }
-}

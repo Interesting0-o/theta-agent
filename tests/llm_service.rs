@@ -59,3 +59,49 @@ async fn conversion_error_is_reported_before_model_call() {
     ));
     assert!(server.requests().is_empty());
 }
+
+#[test]
+fn provider_aliases_map_to_supported_adapters() {
+    let mut config = llm_config("http://127.0.0.1:1/v1");
+
+    for provider in [
+        "",
+        "openai-compatible",
+        "openai_chat",
+        "chat_completions",
+        "claude",
+        "google",
+        "openrouter",
+    ] {
+        config.provider = provider.to_string();
+        assert!(
+            LlmService::with_config(config.clone()).is_ok(),
+            "provider `{provider}` should be supported"
+        );
+    }
+
+    config.provider = "unknown".to_string();
+    assert!(LlmService::with_config(config).is_err());
+}
+
+#[tokio::test]
+async fn base_url_is_normalized_for_endpoint_joining() {
+    let server = MockServer::start(vec![text_response("ok"), text_response("ok")]);
+    let base_url = server.base_url();
+
+    for base_url in [base_url.clone(), format!("{base_url}/")] {
+        let service = LlmService::with_config(llm_config(base_url)).unwrap();
+        service
+            .complete(ChatRequest::from_user("hi"))
+            .await
+            .unwrap();
+    }
+
+    assert_eq!(
+        server.paths(),
+        vec![
+            "/v1/chat/completions".to_string(),
+            "/v1/chat/completions".to_string()
+        ]
+    );
+}

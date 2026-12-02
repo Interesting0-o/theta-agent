@@ -17,6 +17,7 @@ use theta::service::llm::LlmConfig;
 pub struct MockServer {
     addr: SocketAddr,
     requests: Arc<Mutex<Vec<Value>>>,
+    paths: Arc<Mutex<Vec<String>>>,
     shutdown: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
 }
@@ -26,10 +27,12 @@ impl MockServer {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock LLM server");
         let addr = listener.local_addr().expect("mock LLM server address");
         let requests = Arc::new(Mutex::new(Vec::new()));
+        let paths = Arc::new(Mutex::new(Vec::new()));
         let shutdown = Arc::new(AtomicBool::new(false));
         let responses = Arc::new(Mutex::new(responses));
 
         let thread_requests = Arc::clone(&requests);
+        let thread_paths = Arc::clone(&paths);
         let thread_shutdown = Arc::clone(&shutdown);
         let handle = thread::spawn(move || {
             for stream in listener.incoming() {
@@ -39,7 +42,8 @@ impl MockServer {
                 let Ok(mut stream) = stream else {
                     break;
                 };
-                let body = read_request_body(&mut stream);
+                let (path, body) = read_request(&mut stream);
+                thread_paths.lock().unwrap().push(path);
                 if let Ok(request) = serde_json::from_str::<Value>(&body) {
                     thread_requests.lock().unwrap().push(request);
                 }
@@ -58,6 +62,7 @@ impl MockServer {
         Self {
             addr,
             requests,
+            paths,
             shutdown,
             handle: Some(handle),
         }
@@ -69,6 +74,10 @@ impl MockServer {
 
     pub fn requests(&self) -> Vec<Value> {
         self.requests.lock().unwrap().clone()
+    }
+
+    pub fn paths(&self) -> Vec<String> {
+        self.paths.lock().unwrap().clone()
     }
 }
 
@@ -123,12 +132,12 @@ pub fn tool_call_response(call_id: &str, name: &str, arguments: &str) -> Value {
     })
 }
 
-fn read_request_body(stream: &mut TcpStream) -> String {
+fn read_request(stream: &mut TcpStream) -> (String, String) {
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 4096];
     let header_end = loop {
         match stream.read(&mut chunk) {
-            Ok(0) | Err(_) => return String::new(),
+            Ok(0) | Err(_) => return (String::new(), String::new()),
             Ok(read) => buffer.extend_from_slice(&chunk[..read]),
         }
         if let Some(index) = find_header_end(&buffer) {
@@ -137,6 +146,12 @@ fn read_request_body(stream: &mut TcpStream) -> String {
     };
 
     let headers = String::from_utf8_lossy(&buffer[..header_end]).to_string();
+    let path = headers
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .unwrap_or_default()
+        .to_string();
     let content_length = headers
         .lines()
         .find_map(|line| {
@@ -157,7 +172,10 @@ fn read_request_body(stream: &mut TcpStream) -> String {
         }
     }
 
-    String::from_utf8_lossy(&buffer[body_start..]).to_string()
+    (
+        path,
+        String::from_utf8_lossy(&buffer[body_start..]).to_string(),
+    )
 }
 
 fn find_header_end(buffer: &[u8]) -> Option<usize> {
