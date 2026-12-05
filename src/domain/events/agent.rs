@@ -3,7 +3,7 @@
 //! 目前 LLM 与工具节点之间的请求/响应契约也放在这里；如果事件数量继续增长，
 //! 可以再拆成 `events/llm.rs` 与 `events/tool.rs`，消费者只按需引用。
 
-use crate::domain::conversation::{ChatRequest, ChatResponse, ToolCall, ToolResult};
+use crate::domain::conversation::{ChatRequest, ChatResponse, ToolCallBatch, ToolResultBatch};
 use crate::messaging::Event;
 
 /// 用户输入事件，由 CLI 或上层入口发布给 agent。
@@ -66,8 +66,8 @@ impl Event for LLMFailed {
 /// 由 `AgentActor` 在持久化包含工具调用的 assistant 消息之后发布，
 /// 保证工具结果回到状态时对应的调用已经落库。
 pub struct ToolCallRequest {
-    /// 本次需要执行的工具调用。
-    pub calls: Vec<ToolCall>,
+    /// 本次需要执行的工具调用批次。
+    pub calls: ToolCallBatch,
 }
 
 impl Event for ToolCallRequest {
@@ -79,8 +79,8 @@ impl Event for ToolCallRequest {
 /// 工具调用的集中执行结果。
 #[derive(Clone)]
 pub struct ToolCallResponse {
-    /// 本次执行的工具结果。
-    pub results: Vec<ToolResult>,
+    /// 本次执行的工具结果批次。
+    pub results: ToolResultBatch,
 }
 
 impl Event for ToolCallResponse {}
@@ -92,8 +92,8 @@ impl Event for ToolCallResponse {}
 /// 下一轮上下文中的工具调用仍然配对完整。
 #[derive(Clone)]
 pub struct ToolCallFailed {
-    /// 本次未能完成的工具调用。
-    pub calls: Vec<ToolCall>,
+    /// 本次未能完成的工具调用批次。
+    pub calls: ToolCallBatch,
     /// 失败原因文本。
     pub error: String,
 }
