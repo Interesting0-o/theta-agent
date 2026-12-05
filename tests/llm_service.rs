@@ -3,10 +3,10 @@ mod common;
 use common::{MockServer, llm_config, text_response};
 use serde_json::json;
 use theta::domain::conversation::{
-    ChatRequest, Message, ProviderPart, ToolResult, ToolResultStatus, UserPart,
+    ChatModel, ChatModelError, ChatRequest, Message, ProviderPart, ToolResult, ToolResultStatus,
+    UserMessage,
 };
-use theta::infrastructure::genai::ConversionError;
-use theta::service::llm::{LlmService, LlmServiceError};
+use theta::service::llm::LlmService;
 
 #[tokio::test]
 async fn valid_request_is_validated_then_forwarded() {
@@ -18,7 +18,7 @@ async fn valid_request_is_validated_then_forwarded() {
         .await
         .unwrap();
 
-    assert_eq!(response.message.texts(), vec!["ok"]);
+    assert_eq!(response.texts(), vec!["ok"]);
     assert_eq!(server.requests().len(), 1);
 }
 
@@ -26,16 +26,13 @@ async fn valid_request_is_validated_then_forwarded() {
 async fn invalid_context_is_rejected_before_model_call() {
     let server = MockServer::start(vec![]);
     let service = LlmService::with_config(llm_config(server.base_url())).unwrap();
-    let request = ChatRequest::new(vec![Message::from(ToolResult::new(
-        "missing",
-        None,
-        "ok",
-        ToolResultStatus::Success,
-    ))]);
+    let request = ChatRequest::new(vec![Message::from(
+        ToolResult::new("missing", None, "ok", ToolResultStatus::Success).unwrap(),
+    )]);
 
     let error = service.complete(request).await.unwrap_err();
 
-    assert!(matches!(error, LlmServiceError::InvalidContext(_)));
+    assert!(matches!(error, ChatModelError::InvalidRequest(_)));
     assert!(server.requests().is_empty());
 }
 
@@ -43,20 +40,18 @@ async fn invalid_context_is_rejected_before_model_call() {
 async fn conversion_error_is_reported_before_model_call() {
     let server = MockServer::start(vec![]);
     let service = LlmService::with_config(llm_config(server.base_url())).unwrap();
-    let request = ChatRequest::new(vec![Message::user_parts(vec![UserPart::Provider(
-        ProviderPart {
-            provider: Some("unknown-provider".to_string()),
-            model: Some("model".to_string()),
-            data: json!({"type": "custom"}),
-        },
-    )])]);
+    let request = ChatRequest::new(vec![Message::user_message(
+        UserMessage::from_provider_part(
+            ProviderPart::with_model("unknown-provider", "model", json!({"type": "custom"}))
+                .unwrap(),
+        ),
+    )]);
 
     let error = service.complete(request).await.unwrap_err();
 
-    assert!(matches!(
-        error,
-        LlmServiceError::Conversion(ConversionError::UnknownProvider(_))
-    ));
+    assert!(
+        matches!(error, ChatModelError::Unsupported(message) if message.contains("unknown provider"))
+    );
     assert!(server.requests().is_empty());
 }
 

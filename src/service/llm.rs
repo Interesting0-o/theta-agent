@@ -10,9 +10,10 @@ use genai::{Client, ModelIden, ModelSpec};
 use secrecy::{ExposeSecret, SecretString};
 
 use crate::config::{Config, config};
-use crate::domain::agent::validator::{ContextValidationError, ContextValidator};
-use crate::domain::conversation::{ChatRequest, ChatResponse};
-use crate::infrastructure::genai::{ConversionError, request_to_genai, response_from_genai};
+use crate::domain::conversation::{
+    ChatModel, ChatModelError, ChatRequest, ChatResponse, ContextValidator,
+};
+use crate::infrastructure::genai::{request_to_genai, response_from_genai};
 
 /// LLM 服务配置。
 #[derive(Clone)]
@@ -36,49 +37,6 @@ impl LlmConfig {
             model: config.chat_model_name.clone(),
             provider: config.chat_model_provider.clone(),
         }
-    }
-}
-
-/// LLM 服务错误。
-#[derive(Debug)]
-pub enum LlmServiceError {
-    /// 请求上下文不满足工具配对等结构约束。
-    InvalidContext(ContextValidationError),
-    /// domain IR 与 genai 类型映射失败。
-    Conversion(ConversionError),
-    /// 模型调用失败。
-    Model(genai::Error),
-}
-
-impl std::fmt::Display for LlmServiceError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::InvalidContext(error) => write!(f, "invalid chat context: {error}"),
-            Self::Conversion(error) => write!(f, "chat conversion failed: {error}"),
-            Self::Model(error) => write!(f, "chat model failed: {error}"),
-        }
-    }
-}
-
-impl std::error::Error for LlmServiceError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::InvalidContext(error) => Some(error),
-            Self::Conversion(error) => Some(error),
-            Self::Model(error) => Some(error),
-        }
-    }
-}
-
-impl From<ContextValidationError> for LlmServiceError {
-    fn from(error: ContextValidationError) -> Self {
-        Self::InvalidContext(error)
-    }
-}
-
-impl From<ConversionError> for LlmServiceError {
-    fn from(error: ConversionError) -> Self {
-        Self::Conversion(error)
     }
 }
 
@@ -121,17 +79,36 @@ impl LlmService {
             validator: ContextValidator,
         })
     }
+}
 
+#[async_trait::async_trait]
+impl ChatModel for LlmService {
     /// 校验 domain 上下文、映射为 genai 请求并执行一次补全。
-    pub async fn complete(&self, request: ChatRequest) -> Result<ChatResponse, LlmServiceError> {
-        self.validator.validate(&request.messages)?;
-        let request = request_to_genai(&request)?;
+    async fn complete(&self, request: ChatRequest) -> Result<ChatResponse, ChatModelError> {
+        self.validator.validate(request.messages())?;
+        let request = request_to_genai(&request)
+            .map_err(|error| ChatModelError::Unsupported(error.to_string()))?;
         let response = self
             .client
             .exec_chat(ModelSpec::Iden(self.model.clone()), request, None)
             .await
-            .map_err(LlmServiceError::Model)?;
-        Ok(response_from_genai(response)?)
+            .map_err(chat_model_error)?;
+        response_from_genai(response)
+            .map_err(|error| ChatModelError::Unsupported(error.to_string()))
+    }
+}
+
+fn chat_model_error(error: genai::Error) -> ChatModelError {
+    let retryable = error
+        .status()
+        .map(|status| {
+            let status = status.as_u16();
+            status == 408 || status == 429 || (500..600).contains(&status)
+        })
+        .unwrap_or(false);
+    ChatModelError::Unavailable {
+        retryable,
+        message: error.to_string(),
     }
 }
 
