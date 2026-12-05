@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use serde_json::json;
 use theta::application::handlers::tool_call::{ToolCallHandler, ToolExecutor};
-use theta::domain::conversation::ToolCall;
+use theta::domain::conversation::{ToolCall, ToolCallBatch, ToolResultStatus};
 use theta::domain::events::agent::{
     ContextEvent, ToolCallFailed, ToolCallRequest, ToolCallResponse,
 };
@@ -11,7 +11,11 @@ use theta::messaging::{AgentStateId, BoxError, Consumer, EventEnvelope, EventSco
 use theta::runtime::Dispatcher;
 
 fn tool_call(id: &str) -> ToolCall {
-    ToolCall::new(id, "echo", json!({}))
+    ToolCall::new(id, "echo", json!({})).unwrap()
+}
+
+fn tool_calls(calls: Vec<ToolCall>) -> ToolCallBatch {
+    ToolCallBatch::try_new(calls).unwrap()
 }
 
 struct FailingExecutor {
@@ -54,7 +58,7 @@ impl Consumer<ContextEvent> for ResultRecorder {
 }
 
 #[tokio::test]
-async fn tool_failure_is_published_as_effect_result() {
+async fn tool_failure_is_published_as_per_call_result() {
     let dispatcher = Dispatcher::default();
     let recorder = Arc::new(ResultRecorder::default());
     dispatcher.subscribe::<ContextEvent, _>(Arc::clone(&recorder));
@@ -69,7 +73,7 @@ async fn tool_failure_is_published_as_effect_result() {
     let request = EventEnvelope::new(
         scope,
         ToolCallRequest {
-            calls: vec![tool_call("call_1")],
+            calls: tool_calls(vec![tool_call("call_1")]),
         },
     );
     let request_id = request.event_id;
@@ -77,12 +81,13 @@ async fn tool_failure_is_published_as_effect_result() {
     dispatcher.publish(request).await.unwrap();
     dispatcher.flush().await;
 
-    let failures = recorder.failures.lock().unwrap();
-    assert_eq!(failures.len(), 1);
-    assert_eq!(failures[0].calls.len(), 1);
-    assert_eq!(failures[0].calls[0].call_id, "call_1");
-    assert!(failures[0].error.contains("disk full"));
-    assert!(recorder.responses.lock().unwrap().is_empty());
+    let responses = recorder.responses.lock().unwrap();
+    assert_eq!(responses.len(), 1);
+    assert_eq!(responses[0].results.len(), 1);
+    assert_eq!(responses[0].results[0].call_id(), "call_1");
+    assert_eq!(responses[0].results[0].status(), ToolResultStatus::Error);
+    assert!(responses[0].results[0].content().contains("disk full"));
+    assert!(recorder.failures.lock().unwrap().is_empty());
 
     let envelopes = recorder.envelopes.lock().unwrap();
     assert_eq!(envelopes.len(), 1);
@@ -90,6 +95,51 @@ async fn tool_failure_is_published_as_effect_result() {
     assert_eq!(envelopes[0].correlation_id, Some(request_id));
     assert_eq!(envelopes[0].causation_id, Some(request_id));
     assert_eq!(dispatcher.stats().dead_lettered, 0);
+}
+
+#[tokio::test]
+async fn mixed_tool_calls_publish_one_result_per_call() {
+    struct PartialExecutor;
+
+    #[async_trait]
+    impl ToolExecutor for PartialExecutor {
+        async fn execute(&self, call: &ToolCall) -> Result<String, BoxError> {
+            if call.call_id() == "call_2" {
+                Err("second failed".into())
+            } else {
+                Ok("first ok".to_string())
+            }
+        }
+    }
+
+    let dispatcher = Dispatcher::default();
+    let recorder = Arc::new(ResultRecorder::default());
+    dispatcher.subscribe::<ContextEvent, _>(Arc::clone(&recorder));
+    dispatcher.subscribe::<ToolCallRequest, _>(ToolCallHandler::with_executor(
+        Arc::new(dispatcher.publisher()),
+        Arc::new(PartialExecutor),
+    ));
+
+    dispatcher
+        .publish(EventEnvelope::new(
+            EventScope::new(AgentStateId::new(), RunId::new()),
+            ToolCallRequest {
+                calls: tool_calls(vec![tool_call("call_1"), tool_call("call_2")]),
+            },
+        ))
+        .await
+        .unwrap();
+    dispatcher.flush().await;
+
+    let responses = recorder.responses.lock().unwrap();
+    assert_eq!(responses.len(), 1);
+    assert_eq!(responses[0].results.len(), 2);
+    assert_eq!(responses[0].results[0].status(), ToolResultStatus::Success);
+    assert_eq!(responses[0].results[0].content(), "first ok");
+    assert_eq!(responses[0].results[1].call_id(), "call_2");
+    assert_eq!(responses[0].results[1].status(), ToolResultStatus::Error);
+    assert!(responses[0].results[1].content().contains("second failed"));
+    assert!(recorder.failures.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -115,7 +165,7 @@ async fn successful_tool_call_is_published_as_response() {
         .publish(EventEnvelope::new(
             EventScope::new(AgentStateId::new(), RunId::new()),
             ToolCallRequest {
-                calls: vec![tool_call("call_1")],
+                calls: tool_calls(vec![tool_call("call_1")]),
             },
         ))
         .await
@@ -125,8 +175,8 @@ async fn successful_tool_call_is_published_as_response() {
     let responses = recorder.responses.lock().unwrap();
     assert_eq!(responses.len(), 1);
     assert_eq!(responses[0].results.len(), 1);
-    assert_eq!(responses[0].results[0].call_id, "call_1");
-    assert_eq!(responses[0].results[0].content, "ok");
+    assert_eq!(responses[0].results[0].call_id(), "call_1");
+    assert_eq!(responses[0].results[0].content(), "ok");
     assert!(recorder.failures.lock().unwrap().is_empty());
     assert_eq!(dispatcher.stats().dead_lettered, 0);
 }

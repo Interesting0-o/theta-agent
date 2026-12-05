@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use crate::domain::agent::state::AgentState;
-use crate::domain::conversation::{ChatRequest, ChatResponse, Message, ToolCall, ToolResult};
+use crate::domain::conversation::{ChatRequest, Message, ToolResult};
 use crate::domain::events::agent::{
     ContextEvent, LLMCompleted, LLMFailed, LLMRequest, ToolCallFailed, ToolCallRequest,
     ToolCallResponse, UserInput,
@@ -30,7 +30,7 @@ impl AgentActor {
     /// 当前直接使用完整上下文；后续的 token 裁剪、摘要和检索注入都在这里接入。
     fn build_llm_request(state: &AgentState) -> LLMRequest {
         LLMRequest {
-            request: ChatRequest::new(state.context.clone()),
+            request: ChatRequest::new(state.context().to_vec()),
         }
     }
 
@@ -46,7 +46,7 @@ impl AgentActor {
                 let mut state = current
                     .cloned()
                     .unwrap_or_else(|| AgentState::new(state_id));
-                state.context.push(Message::user(event.input.clone()));
+                state.append_message(Message::user(event.input.clone()));
 
                 let request = envelope.reply(Self::build_llm_request(&state));
                 Ok(StateTransition::new(state).with_effect(request))
@@ -68,10 +68,10 @@ impl AgentActor {
                 };
 
                 let mut state = current.clone();
-                let ChatResponse { message, .. } = *event.response;
-                let calls: Vec<ToolCall> = message.tool_calls().into_iter().cloned().collect();
-                if !message.is_empty() {
-                    state.context.push(Message::Assistant(message));
+                let turn = event.response.as_ref().clone().into_turn()?;
+                let (message, calls) = turn.into_parts();
+                if let Some(message) = message {
+                    state.append_message(Message::Assistant(message));
                 }
 
                 let mut transition = StateTransition::new(state);
@@ -112,11 +112,9 @@ impl AgentActor {
                 };
 
                 let mut state = current.clone();
-                for call in &event.calls {
-                    let content = format!("tool `{}` failed: {}", call.name, event.error);
-                    state
-                        .context
-                        .push(Message::from(ToolResult::failure(call, content)));
+                for call in event.calls.calls() {
+                    let content = format!("tool `{}` failed: {}", call.name(), event.error);
+                    state.append_message(Message::from(ToolResult::failure(call, content)));
                 }
 
                 let request = envelope.reply(Self::build_llm_request(&state));
@@ -139,8 +137,8 @@ impl AgentActor {
                 };
 
                 let mut state = current.clone();
-                for result in event.results {
-                    state.context.push(Message::from(result));
+                for result in event.results.into_results() {
+                    state.append_message(Message::from(result));
                 }
 
                 let request = envelope.reply(Self::build_llm_request(&state));

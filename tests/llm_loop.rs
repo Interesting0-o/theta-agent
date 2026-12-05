@@ -27,7 +27,7 @@ async fn second_request_replays_tool_call_and_result_without_loss() {
     dispatcher.subscribe::<ContextEvent, _>(AgentActor::new(mailbox.clone()));
     dispatcher.subscribe::<LLMRequest, _>(LlmRequestHandler::new(
         Arc::new(dispatcher.publisher()),
-        llm,
+        Arc::new(llm),
     ));
     dispatcher
         .subscribe::<ToolCallRequest, _>(ToolCallHandler::new(Arc::new(dispatcher.publisher())));
@@ -70,8 +70,8 @@ async fn second_request_replays_tool_call_and_result_without_loss() {
         .await
         .unwrap()
         .expect("state saved");
-    assert_eq!(state.context.len(), 4);
-    assert_eq!(state.context[1].tool_calls()[0].call_id, "call_1");
-    assert_eq!(state.context[2].tool_results()[0].call_id, "call_1");
-    assert_eq!(state.context[3].texts(), vec!["done"]);
+    assert_eq!(state.context().len(), 4);
+    assert_eq!(state.context()[1].tool_calls()[0].call_id(), "call_1");
+    assert_eq!(state.context()[2].tool_results()[0].call_id(), "call_1");
+    assert_eq!(state.context()[3].texts(), vec!["done"]);
 }

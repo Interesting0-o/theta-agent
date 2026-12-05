@@ -2,22 +2,22 @@
 
 use std::sync::Arc;
 
+use crate::domain::conversation::ChatModel;
 use crate::domain::events::agent::{ContextEvent, LLMCompleted, LLMFailed, LLMRequest};
 use crate::messaging::{BoxError, Consumer, EventEnvelope, Publisher};
-use crate::service::llm::LlmService;
 
-/// 无状态的 LLM 请求处理器：消费请求，调用服务，发布完成事件。
+/// 无状态的 LLM 请求处理器：消费请求，调用契约，发布完成事件。
 pub struct LlmRequestHandler {
-    llm: LlmService,
+    llm: Arc<dyn ChatModel>,
     publisher: Arc<dyn Publisher>,
 }
 
 impl LlmRequestHandler {
-    /// 用外部装配好的 LLM 服务和发布端口创建处理器。
+    /// 用外部装配好的模型契约和发布端口创建处理器。
     ///
-    /// 上下文校验、超时和重试等策略由 [`LlmService`] 承担，处理器只负责
-    /// 事件转换和发布。
-    pub fn new(publisher: Arc<dyn Publisher>, llm: LlmService) -> Self {
+    /// 上下文校验、超时和重试等策略由 [`ChatModel`] 的实现承担，处理器只
+    /// 负责事件转换和发布。
+    pub fn new(publisher: Arc<dyn Publisher>, llm: Arc<dyn ChatModel>) -> Self {
         Self { llm, publisher }
     }
 }

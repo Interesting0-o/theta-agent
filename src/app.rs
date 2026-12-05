@@ -10,10 +10,30 @@ use crate::application::agent_actor::AgentActor;
 use crate::application::handlers::llm_request::LlmRequestHandler;
 use crate::application::handlers::tool_call::ToolCallHandler;
 use crate::bootstrap;
+use crate::domain::conversation::ChatModel;
 use crate::domain::events::agent::{ContextEvent, LLMRequest, ToolCallRequest};
 use crate::messaging::{EventError, Producer};
 use crate::runtime::{DispatchStats, Dispatcher, TaskGroup, TaskGroupReport};
 use crate::service::llm::LlmService;
+
+/// 应用启动错误。
+#[derive(Debug)]
+pub enum AppError {
+    /// LLM 配置或客户端初始化失败。
+    LlmInitialization(String),
+}
+
+impl std::fmt::Display for AppError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::LlmInitialization(message) => {
+                write!(f, "failed to initialize LLM service: {message}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for AppError {}
 
 /// 一次 [`App::run`] 调用的汇总结果。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -34,12 +54,14 @@ pub struct App {
 
 impl App {
     /// 读取全局配置并启动应用。
-    pub fn start() -> Result<Self, genai::Error> {
-        Ok(Self::new(LlmService::new()?))
+    pub fn start() -> Result<Self, AppError> {
+        let llm =
+            LlmService::new().map_err(|error| AppError::LlmInitialization(error.to_string()))?;
+        Ok(Self::new(Arc::new(llm)))
     }
 
-    /// 使用外部构造的 LLM 服务启动应用。
-    pub fn new(llm: LlmService) -> Self {
+    /// 使用外部构造的模型契约启动应用。
+    pub fn new(llm: Arc<dyn ChatModel>) -> Self {
         let tasks = TaskGroup::new();
         let dispatcher = bootstrap::dispatcher_with_tasks(tasks.clone());
         let mailbox =

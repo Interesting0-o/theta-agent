@@ -247,17 +247,18 @@ async fn apply_command(
 
     let transition = operation(current.as_deref())?;
 
-    if transition.state.state_id != state_id {
+    if transition.state.state_id() != state_id {
         return Err(AgentMailboxError::StateIdMismatch {
             expected: state_id,
-            actual: transition.state.state_id,
+            actual: transition.state.state_id(),
         }
         .into());
     }
 
     let next = Arc::new(transition.state);
-    if current.is_some() {
-        repo.update(Arc::clone(&next)).await?;
+    if let Some(current) = current {
+        repo.update(state_id, current.revision(), Arc::clone(&next))
+            .await?;
     } else {
         repo.create(Arc::clone(&next)).await?;
     }

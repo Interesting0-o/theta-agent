@@ -25,7 +25,7 @@ impl Consumer<ContextEvent> for PrintOutput {
     ) -> Result<(), BoxError> {
         match event.as_ref() {
             ContextEvent::LLMCompleted(event) => {
-                for text in event.response.message.texts() {
+                for text in event.response.texts() {
                     println!("[Agent]:\n{text}\n");
                 }
             }

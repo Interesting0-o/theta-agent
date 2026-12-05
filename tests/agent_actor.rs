@@ -7,7 +7,7 @@ use theta::application::agent_actor::AgentActor;
 use theta::application::handlers::tool_call::ToolCallHandler;
 use theta::bootstrap;
 use theta::domain::conversation::{
-    AssistantMessage, AssistantPart, ChatResponse, Message, Role, StopReason, ToolCall,
+    AssistantMessage, ChatResponse, Message, Role, StopReason, ToolCall, ToolCallBatch,
 };
 use theta::domain::events::agent::{
     ContextEvent, LLMCompleted, LLMFailed, LLMRequest, ToolCallFailed, ToolCallRequest, UserInput,
@@ -16,25 +16,23 @@ use theta::messaging::{AgentStateId, BoxError, Consumer, EventEnvelope, EventSco
 use theta::runtime::{Dispatcher, EventPublisher};
 
 fn tool_call(id: &str) -> ToolCall {
-    ToolCall::new(id, "echo", json!({}))
+    ToolCall::new(id, "echo", json!({})).unwrap()
 }
 
-fn response(parts: Vec<AssistantPart>, stop_reason: StopReason) -> ChatResponse {
-    let mut response = ChatResponse::new(AssistantMessage::new(parts));
-    response.stop_reason = Some(stop_reason);
-    response
+fn response(message: AssistantMessage, stop_reason: StopReason) -> ChatResponse {
+    ChatResponse::new(message).with_stop_reason(stop_reason)
 }
 
 fn tool_call_response(id: &str) -> ChatResponse {
     response(
-        vec![AssistantPart::ToolCall(tool_call(id))],
+        AssistantMessage::from_tool_call(tool_call(id)),
         StopReason::ToolCall("tool_calls".to_string()),
     )
 }
 
 fn text_response(text: &str) -> ChatResponse {
     response(
-        vec![AssistantPart::Text(text.to_string())],
+        AssistantMessage::from_text(text),
         StopReason::Completed("stop".to_string()),
     )
 }
@@ -131,9 +129,9 @@ async fn user_input_updates_state_and_publishes_llm_request() {
         .await
         .unwrap()
         .expect("state saved");
-    assert_eq!(state.context.len(), 1);
-    assert_eq!(state.context[0].role(), Role::User);
-    assert_eq!(user_text(&state.context[0]), "hello");
+    assert_eq!(state.context().len(), 1);
+    assert_eq!(state.context()[0].role(), Role::User);
+    assert_eq!(user_text(&state.context()[0]), "hello");
 
     let seen = recorder.seen.lock().unwrap();
     assert_eq!(seen.len(), 1);
@@ -170,10 +168,42 @@ async fn second_input_appends_to_existing_state() {
         .await
         .unwrap()
         .expect("state saved");
-    assert_eq!(state.context.len(), 2);
-    assert_eq!(user_text(&state.context[0]), "first");
-    assert_eq!(user_text(&state.context[1]), "second");
+    assert_eq!(state.context().len(), 2);
+    assert_eq!(user_text(&state.context()[0]), "first");
+    assert_eq!(user_text(&state.context()[1]), "second");
     assert_eq!(recorder.seen.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn empty_llm_response_does_not_append_message_or_request_llm() {
+    let dispatcher = Dispatcher::default();
+    let mailbox = bootstrap::in_memory_mailbox(dispatcher.publisher());
+    let recorder = Arc::new(RequestRecorder::default());
+    let scope = EventScope::new(AgentStateId::new(), RunId::new());
+
+    mailbox.create_state(scope.state_id).await.unwrap();
+
+    dispatcher.subscribe::<LLMRequest, _>(Arc::clone(&recorder));
+    dispatcher.subscribe::<ContextEvent, _>(AgentActor::new(mailbox.clone()));
+
+    dispatcher
+        .publish(EventEnvelope::new(
+            scope,
+            ContextEvent::LLMCompleted(LLMCompleted {
+                response: Box::new(ChatResponse::empty()),
+            }),
+        ))
+        .await
+        .unwrap();
+    dispatcher.flush().await;
+
+    let state = mailbox
+        .state(scope.state_id)
+        .await
+        .unwrap()
+        .expect("state saved");
+    assert!(state.context().is_empty());
+    assert!(recorder.seen.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -204,10 +234,10 @@ async fn llm_completed_with_tool_calls_persists_message_then_publishes_request()
         .await
         .unwrap()
         .expect("state saved");
-    assert_eq!(state.context.len(), 1);
-    let calls = state.context[0].tool_calls();
+    assert_eq!(state.context().len(), 1);
+    let calls = state.context()[0].tool_calls();
     assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].call_id, "call_1");
+    assert_eq!(calls[0].call_id(), "call_1");
 
     let seen = recorder.seen.lock().unwrap();
     assert_eq!(seen.len(), 1);
@@ -248,14 +278,14 @@ async fn tool_call_loop_appends_results_before_next_llm_request() {
         .await
         .unwrap()
         .expect("state saved");
-    assert_eq!(state.context.len(), 4);
-    assert_eq!(state.context[0].role(), Role::User);
-    assert_eq!(state.context[1].tool_calls()[0].call_id, "call_1");
-    assert_eq!(state.context[2].role(), Role::Tool);
-    let tool_responses = state.context[2].tool_results();
+    assert_eq!(state.context().len(), 4);
+    assert_eq!(state.context()[0].role(), Role::User);
+    assert_eq!(state.context()[1].tool_calls()[0].call_id(), "call_1");
+    assert_eq!(state.context()[2].role(), Role::Tool);
+    let tool_responses = state.context()[2].tool_results();
     assert_eq!(tool_responses.len(), 1);
-    assert_eq!(tool_responses[0].call_id, "call_1");
-    assert_eq!(state.context[3].texts(), vec!["done"]);
+    assert_eq!(tool_responses[0].call_id(), "call_1");
+    assert_eq!(state.context()[3].texts(), vec!["done"]);
 }
 
 #[tokio::test]
@@ -292,9 +322,9 @@ async fn concurrent_agent_events_are_serialized_by_mailbox() {
         .await
         .unwrap()
         .expect("state saved");
-    assert_eq!(state.context.len(), 2);
-    assert!(state.context.iter().any(|m| m.role() == Role::User));
-    assert!(state.context.iter().any(|m| m.role() == Role::Assistant));
+    assert_eq!(state.context().len(), 2);
+    assert!(state.context().iter().any(|m| m.role() == Role::User));
+    assert!(state.context().iter().any(|m| m.role() == Role::Assistant));
 }
 
 #[tokio::test]
@@ -324,7 +354,7 @@ async fn tool_failure_becomes_observation_before_next_llm_request() {
         .publish(EventEnvelope::new(
             scope,
             ContextEvent::ToolCallFailed(ToolCallFailed {
-                calls: vec![tool_call("call_1")],
+                calls: ToolCallBatch::try_new(vec![tool_call("call_1")]).unwrap(),
                 error: "disk full".to_string(),
             }),
         ))
@@ -337,12 +367,12 @@ async fn tool_failure_becomes_observation_before_next_llm_request() {
         .await
         .unwrap()
         .expect("state saved");
-    assert_eq!(state.context.len(), 2);
-    assert_eq!(state.context[1].role(), Role::Tool);
-    let responses = state.context[1].tool_results();
+    assert_eq!(state.context().len(), 2);
+    assert_eq!(state.context()[1].role(), Role::Tool);
+    let responses = state.context()[1].tool_results();
     assert_eq!(responses.len(), 1);
-    assert_eq!(responses[0].call_id, "call_1");
-    assert!(responses[0].content.contains("disk full"));
+    assert_eq!(responses[0].call_id(), "call_1");
+    assert!(responses[0].content().contains("disk full"));
 
     assert_eq!(recorder.seen.lock().unwrap().len(), 1);
     assert_eq!(dispatcher.stats().dead_lettered, 0);
@@ -376,7 +406,7 @@ async fn llm_failure_is_received_without_mutating_or_retrying() {
         .await
         .unwrap()
         .expect("state saved");
-    assert!(state.context.is_empty());
+    assert!(state.context().is_empty());
     assert!(recorder.seen.lock().unwrap().is_empty());
     assert_eq!(dispatcher.stats().dead_lettered, 0);
 }

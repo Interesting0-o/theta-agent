@@ -44,7 +44,7 @@ impl Producer for FailingProducer {
 
 fn app() -> App {
     let llm = LlmService::with_config(llm_config("http://127.0.0.1:1/v1")).unwrap();
-    App::new(llm)
+    App::new(Arc::new(llm))
 }
 
 #[tokio::test]

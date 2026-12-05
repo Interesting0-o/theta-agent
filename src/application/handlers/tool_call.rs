@@ -4,10 +4,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 
-use crate::domain::conversation::{ToolCall, ToolResult};
-use crate::domain::events::agent::{
-    ContextEvent, ToolCallFailed, ToolCallRequest, ToolCallResponse,
-};
+use crate::domain::conversation::{ToolCall, ToolResult, ToolResultBatch};
+use crate::domain::events::agent::{ContextEvent, ToolCallRequest, ToolCallResponse};
 use crate::messaging::{BoxError, Consumer, EventEnvelope, Publisher};
 
 /// 单个工具的执行端口。
@@ -58,20 +56,16 @@ impl Consumer<ToolCallRequest> for ToolCallHandler {
         envelope: &EventEnvelope,
     ) -> Result<(), BoxError> {
         let mut results = Vec::with_capacity(event.calls.len());
-        for call in &event.calls {
+        for call in event.calls.calls() {
             match self.executor.execute(call).await {
                 Ok(content) => results.push(ToolResult::success(call, content)),
                 Err(error) => {
-                    let failed = ContextEvent::ToolCallFailed(ToolCallFailed {
-                        calls: event.calls.clone(),
-                        error: error.to_string(),
-                    });
-                    self.publisher.publish(envelope.reply(failed)).await?;
-                    return Ok(());
+                    results.push(ToolResult::failure(call, error.to_string()));
                 }
             }
         }
 
+        let results = ToolResultBatch::for_calls(&event.calls, results)?;
         let response = ContextEvent::ToolCallResponse(ToolCallResponse { results });
         self.publisher.publish(envelope.reply(response)).await?;
         Ok(())
