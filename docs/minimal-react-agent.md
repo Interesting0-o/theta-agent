@@ -5,6 +5,10 @@
 相关文档：
 
 - [Coding Agent 架构设计](./agent-architecture.md)
+- [工具系统设计（DDD 建模稿）](./tool-system.md)
+- [上下文工程设计（DDD 建模稿）](./context-engineering.md)
+- [代码智能与 LSP 支持设计](./lsp-system.md)
+- [多 Agent 协作设计（DDD 建模稿）](./multi-agent-system.md)
 - [Checkpoint 与评估设计](./checkpoint-evaluation.md)
 - [Command 系统设计](./command-system.md)
 - [基础设施调研结论](./infrastructure-findings.md)
@@ -21,7 +25,7 @@ UserMessage
   -> LlmResponse / ToolCallRequested
   -> ApprovalRequested（可选）
   -> ApprovalResolved
-  -> ToolCallCompleted / ToolCallFailed
+  -> ToolCallResponse（per-call 成功/失败）
   -> AgentActor
   -> LlmRequest
   -> ... 直到最终回答
@@ -88,7 +92,7 @@ ApprovalResolved(denied)
   -> 生成 ToolCallDenied observation
   -> Thinking + 发布 LlmRequest
 
-ToolCallCompleted / ToolCallFailed
+ToolCallResponse（per-call 成功/失败）
   -> 写入 observation
   -> Thinking + 发布 LlmRequest
 ```

@@ -12,7 +12,7 @@
 - **单写者 AgentActor**：负责状态机与上下文组装，通过 mailbox 提交状态变更并驱动下游处理器。
 - **统一入站事件**：`UserInput`、LLM 完成/失败、工具结果/失败统一为 `ContextEvent`，AgentActor 只保留一个订阅和一条有序事件流。
 - **无状态 LLM 请求处理器**：`LlmRequestHandler` 只消费 `LLMRequest`、通过 `LlmService` 调用模型并发布 `ContextEvent::LLMCompleted`，不保存会话历史。
-- **effect 失败回传**：LLM 失败发布 `LLMFailed`，工具失败发布 `ToolCallFailed`；失败作为结果回到 Agent 和输出适配器，不只进入死信队列。
+- **effect 失败回传**：LLM 失败发布 `LLMFailed`；工具失败默认转成 per-call `ToolResultStatus::Error`，保留 `ToolCallFailed` 作为执行器级失败通道；失败作为结果回到 Agent 和输出适配器，不只进入死信队列。
 - **domain 角色分型 IR**：System/User/Assistant/Tool 各自限定内容类型，工具调用/结果、请求/响应使用 theta 自有类型；genai 只作为厂商适配器，映射集中在 `infrastructure/genai.rs`。
 - **统一 LLM 接入**：`LlmService` 负责配置、上下文校验和模型调用；厂商协议、认证和端点仍由 `genai` 承担。
 - **可拆分的输出适配器**：`PrintOutput` 消费 `ContextEvent`，负责终端输出。
@@ -29,7 +29,7 @@ Stdin
   -> ContextEvent::LLMCompleted | ContextEvent::LLMFailed
   -> AgentActor / PrintOutput
 
-ContextEvent::ToolCallResponse | ContextEvent::ToolCallFailed -> AgentActor
+ContextEvent::ToolCallResponse（含 per-call 成功/失败状态） | ContextEvent::ToolCallFailed -> AgentActor
 ```
 
 事件总线只传递“发生了什么”；`AgentState` 只由 AgentActor 通过 mailbox 写入。
@@ -84,15 +84,13 @@ tests/               # 总线、mailbox、Actor、effect 失败、TaskGroup、IR
 
 ## 设计文档
 
-- [Coding Agent 架构设计](./docs/agent-architecture.md)
-- [Runtime 架构与演进](./docs/runtime-architecture.md)
-- [最小 ReAct Agent 与审核链路](./docs/minimal-react-agent.md)
-- [Checkpoint 与评估设计](./docs/checkpoint-evaluation.md)
-- [Command 系统设计](./docs/command-system.md)
-- [基础设施调研结论](./docs/infrastructure-findings.md)
-- [LLM 层实现状态](./docs/llm-implementation-status.md)
-- [LLM 上下文协议与 Rust 中间表示设计](./docs/LLM上下文协议与Rust中间表示设计.md)（IR 设计参考）
-- [待决策清单](./docs/open-decisions.md)
+完整索引与权威优先级见 [docs/README.md](./docs/README.md)。
+
+- **基准模型**：[业务分析建模（重构期基准）](./docs/business-model.md)、[完整 DDD 分析](./docs/ddd-analysis.md)
+- **子系统设计**：[工具系统](./docs/tool-system.md)、[上下文工程](./docs/context-engineering.md)、[代码智能与 LSP](./docs/lsp-system.md)、[多 Agent 协作](./docs/multi-agent-system.md)
+- **Agent/运行时**：[Coding Agent 架构](./docs/agent-architecture.md)、[最小 ReAct Agent](./docs/minimal-react-agent.md)、[Runtime 架构](./docs/runtime-architecture.md)、[Command 系统](./docs/command-system.md)、[Checkpoint 与评估](./docs/checkpoint-evaluation.md)
+- **决策/调研**：[2026-12-04 决策记录](./docs/decisions-20261204.md)、[待决策清单](./docs/open-decisions.md)、[重构期技术调研](./docs/research-20261204.md)、[基础设施调研结论](./docs/infrastructure-findings.md)
+- **LLM/IR**：[LLM 层实现状态](./docs/llm-implementation-status.md)、[Domain 会话 IR 草案](./docs/domain-conversation-ir-typed-draft.md)、[LLM 上下文协议与 Rust 中间表示设计](./docs/LLM上下文协议与Rust中间表示设计.md)（参考）、[LLM 中间表示双向编解码设计方向](./docs/LLM中间表示双向编解码设计方向.md)（历史）
 
 ## Roadmap
 
@@ -102,7 +100,7 @@ tests/               # 总线、mailbox、Actor、effect 失败、TaskGroup、IR
 - [x] AgentActor 单写者闭环
 - [x] 无状态 LLM 请求处理器与独立输出适配器
 - [x] 通过 genai 接入 OpenAI/Anthropic/Gemini/Ollama 等协议
-- [x] effect 失败事件（`LLMFailed` / `ToolCallFailed`）
+- [x] effect 失败回传（`LLMFailed` / per-call 工具错误结果 / `ToolCallFailed` 通道）
 - [x] TaskGroup 与 App 生命周期
 - [x] domain 会话 IR 与 genai 双向映射
 - [ ] 真实工具执行循环（`ToolCallRequested` / `ToolCallCompleted`）

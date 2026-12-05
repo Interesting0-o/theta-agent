@@ -1,31 +1,32 @@
 # 待决策清单
 
-状态：部分已决，2026-12-02。  
-相关文档：[基础设施调研结论](./infrastructure-findings.md)、[Coding Agent 架构设计](./agent-architecture.md)。
+状态：部分已决，2026-12-05。
 
-本文只记录**尚未拍板**的内容。每条包含背景、选项、当前倾向（未定）、决定前需要的信息和影响面。  
-“倾向”不是结论，只是基于现有事实的默认建议；拍板后请把结果写入本文末尾的决策记录。
+相关文档：[基础设施调研结论](./infrastructure-findings.md)、[Coding Agent 架构设计](./agent-architecture.md)、[2026-12-04 决策记录](./decisions-20261204.md)。
+
+本文保留决策背景、选项与影响面；**已拍板结论以 [decisions-20261204.md](./decisions-20261204.md) 为准**。D1–D10 中除 D5 外均已回填为已决；D11–D15 已 accepted。新增未决项继续追加到本文。
 
 ---
 
 ## 0. 总览
 
-| ID | 决策 | 优先级 | 当前倾向（未定） | 主要影响 |
+| ID | 决策 | 优先级 | 状态/结论 | 主要影响 |
 |---|---|---|---|---|
-| D1 | 事件模型：枚举 / topic / Supervisor | P0 | 单一 `AgentEvent` 枚举 | `runtime/dispatcher.rs`、所有消费者 |
-| D2 | 持久化选型：sqlx / rusqlite | P0 | sqlx 0.9 + SQLite | StateStore、迁移、测试 |
-| D3 | Checkpoint 范围 | P1 | 第一版只做 agent state | 恢复流程、schema |
-| D4 | MCP 范围 | P1 | 只做 client | MCP 模块、ToolRegistry |
-| D5 | 模型策略 | P0 | 先实测 qwen2.5:7b | Tool loop、并行调用、审批 |
-| D6 | 状态序列化 | P2 | JSON | `state_json`、事件 payload |
-| D7 | 流式 delta 是否入事件日志 | P2 | 只记录最终响应 | 事件量、UI、replay |
-| D8 | `rmcp` 版本 | P1 | 3.10.0，先 spike | MCP 兼容性 |
-| D9 | Workspace 快照方式 | P1 | 临时 index + `write-tree` | Checkpoint、评估 |
-| D10 | 审批策略细则 | P1 | 只读允许、写/命令询问 | 安全、CLI、非交互模式 |
-| D11 | LLM 协议层：自研 vs genai | P0 | genai 0.7.6 + 薄隔离 | `Cargo.toml`、`service/llm.rs`、配置文档 |
-| D12 | 会话/事件模型：自研 IR vs genai 抽象 | P0 | 直接采用 genai 类型（D13 部分反转） | `domain/agent`、`application/`、`tests` |
-| D13 | 领域会话 IR：genai 类型 vs 自有 IR | P0 | 已落地自有会话 IR，genai 仅作适配器 | `domain`、`service/llm`、`infrastructure/genai`、事件与持久化 |
-| D14 | 会话 IR 角色分型 | P0 | 已落地 | `domain/conversation`、validator、genai 映射、测试 |
+| D1 | 事件模型：枚举 / topic / Supervisor | P0 | 已决：单一 `AgentEvent` 枚举 | `runtime/dispatcher.rs`、所有消费者 |
+| D2 | 持久化选型：sqlx / rusqlite | P0 | 已决：sqlx 0.9 + SQLite | StateStore、迁移、测试 |
+| D3 | Checkpoint 范围 | P1 | 已决：agent state + 写操作账本 | 恢复流程、schema |
+| D4 | MCP 范围 | P1 | 已决：只做 client，tools-only | MCP 模块、ToolRegistry |
+| D5 | 模型策略 | P0 | **open**：待 qwen2.5:7b tool-call 探测 | Tool loop、并行调用、审批 |
+| D6 | 状态序列化 | P2 | 已决：JSON + 版本化 wrapper | `state_json`、事件 payload |
+| D7 | 流式 delta 是否入事件日志 | P2 | 已决：delta 走 UI 通道，不入事件日志 | 事件量、UI、replay |
+| D8 | `rmcp` 版本 | P1 | 已决：pin `=3.12.0`，待 spike | MCP 兼容性 |
+| D9 | Workspace 快照方式 | P1 | 已决：临时 index + `write-tree`（休眠） | Checkpoint、评估 |
+| D10 | 审批策略细则 | P1 | 已决：候选表 + 三条补充 | 安全、CLI、非交互模式 |
+| D11 | LLM 协议层：自研 vs genai | P0 | 已决：genai 0.7.6 + 薄隔离 | `Cargo.toml`、`service/llm.rs`、配置文档 |
+| D12 | 会话/事件模型：自研 IR vs genai 抽象 | P0 | 已决：D13 部分反转，当前自有 IR | `domain/agent`、`application/`、`tests` |
+| D13 | 领域会话 IR：genai 类型 vs 自有 IR | P0 | 已决：自有会话 IR，genai 仅作适配器 | `domain`、`service/llm`、`infrastructure/genai`、事件与持久化 |
+| D14 | 会话 IR 角色分型 | P0 | 已决：角色分型 IR 已落地 | `domain/conversation`、validator、genai 映射、测试 |
+| D15 | conversation 作为 LLM 上下文 ACL | P0 | 已决：ACL 与契约归 conversation；细项待定 | `domain/conversation`、`service/llm`、`infrastructure/genai`、事件与状态 |
 
 优先级含义：
 
@@ -34,6 +35,8 @@
 - P2：可以在实现过程中再定。
 
 ---
+
+> 以下 D1–D10 详细章节保留决策前的背景、选项和影响面；已决结论以 [decisions-20261204.md](./decisions-20261204.md) 为准，D5 仍 open。
 
 ## 1. D1：事件模型
 
@@ -295,7 +298,7 @@ C（或 A）。不建议 B。
 
 ### 倾向（未定）
 
-先 pin `=3.10.0` 做 spike；如果遇到阻塞问题，回退到 `=3.9.0`。不要用范围依赖。
+2026-12-04 已拍板 pin `=3.12.0` 做 spike；如果遇到阻塞问题，回退到 `=3.11` / `=3.10`。不要用范围依赖。
 
 ---
 
@@ -518,3 +521,52 @@ D3（Checkpoint 范围）
 - 后续：
   - 进入 SQLite/checkpoint 前补 `CONVERSATION_IR_VERSION` 对应的持久化 wrapper、golden fixtures 和迁移入口。
   - 真实 provider 录制回放仍需覆盖 reasoning 顺序、tool result 状态和 provider opaque 内容。
+
+### D15: conversation 作为 LLM 上下文 ACL
+
+- 日期：2026-12-05
+- 状态：accepted（核心定位、契约与 conversation 内值对象已落地；AgentState 聚合和工具 schema/可见性校验待后续）
+- 决定：
+  - `domain::conversation` 是 theta 面向第三方 LLM 上下文的完整 ACL：canonical context、上游契约和不变量都归它所有，不再只是 Shared Kernel 的类型集合。
+  - `conversation` 对外提供稳定的 `ChatModel` 契约与语义化操作；`infrastructure::genai` 是 ACL 内部的 wire translation，只实现契约，不是上游契约。
+  - 契约形态为 `ChatModel::complete(ChatRequest) -> Result<ChatResponse, ChatModelError>`；流式后续作为独立方法增量加入；`ChatModelError` 不携带 `genai::Error`。
+  - 上游（Agent/Context/Application）不依赖 `genai`、不直接调用 `infrastructure::genai` 的映射函数、不直接操作 `Vec<Message>` 或角色内部 parts。
+  - 行为归属：
+    - conversation：消息与角色不变量、工具调用/结果配对、turn 语义、受校验的事实快照、持久化校验；
+    - genai adapter：wire 编解码、provider/model 映射、provider opaque/replay 字段；
+    - service：配置、重试、超时、限流、流式策略。
+  - 贫血模型治理：引入 `Conversation` 聚合、工具调用/结果批次和 turn 结果类型；上游不再手工构造 `Message`、`ToolResult`、`ChatRequest`，也不重复实现校验。
+  - provider 专有字段以 opaque hints/sidecar 形式保留，上游只透传不解释；`raw_body` 等排障数据不进入领域事件语义。
+  - 目录使用 `conversation.rs` + `conversation/`（不使用 `mod.rs`），内部子模块私有，稳定 API 由门面 re-export。
+- 理由：
+  - 多次反复拉扯的根因是“类型在 conversation，行为在 upstream/adapter”，导致 conversation 贫血、上游为抽象付出代价并产生泄漏。
+  - 上游运行稳定需要的是稳定契约，而不是 `infrastructure::genai` 的公开自由函数；当前 6 个公开映射函数实际成了事实端口。
+  - 文档中 conversation 的 Shared Kernel 定位与 genai ACL 定位容易再次摇摆；D15 明确 ACL 面向上游、genai 面向 wire。
+- 备选：
+  - 保持现状：conversation 仅存数据，上游继续直接依赖 service/infra。拒绝：契约不可替换、校验可绕过、genai 类型继续泄漏。
+  - 把契约拆到独立 `domain/chat` 或根目录 crate。暂不采用：当前规模下会让 ACL 被切成两处；先在 conversation 内部收敛，未来需要时再整体提升为 crate。
+  - 恢复旧 `LanguageModel` / `ContextCompiler` / 每厂商 Codec。拒绝：D11/D13/D14 已证明过重。
+- 边界：
+  - `src/domain` 仍不得出现 `genai::`；`genai::chat` 仍只出现在 `infrastructure/genai.rs`。
+  - 不新增 `ContextCompiler`、`ConversionReport`、每厂商 Codec、`ItemMeta`。
+  - `ChatRequest` 由 Context Engineering 的 `ContextAssembler` 组装；conversation 只提供受校验的事实快照，不承担 token 预算、压缩或记忆注入。
+- 已定（2026-12-05）：
+  - 空 assistant 响应用 `ChatResponse.message: Option<AssistantMessage>`，由 `ModelTurn` 表达空 turn；
+  - 事件与工具处理器使用 `ToolCallBatch` / `ToolResultBatch`，`ToolMessage` 持久化仍保持 per-result 追加（v1 形状不变）；
+  - `ToolMessage`、`AssistantMessage` 构造和反序列化统一走批次校验；`ToolSpec::try_new` 与 `ChatRequest::with_tools` 校验名称非空和唯一；
+  - provider 专有元数据收进 crate 私有的 `ProviderRequestHints` / `ToolProviderHints` / `ProviderResponseHints`，serde 使用扁平形状保持 v1 字段位置；
+  - `ModelTurn` 携带 `model` / `provider_model`，上游只消费 turn 时仍可审计模型。
+  - `Usage` token 数改为非负 `TokenCount`。
+- 待定（不阻塞）：
+  - provider hints 内部是否需要进一步 sidecar 化；
+  - `AgentState` 何时从 `Vec<Message>` 切换到 `Conversation`；
+  - 工具参数 schema 校验与可见性过滤，依赖 ToolRegistry/ToolRouter 落地。
+  - conversation 内的具体剩余项见 [llm-implementation-status.md §4](./llm-implementation-status.md#domain-conversationd15-剩余项)。
+- 影响：`src/domain/conversation.rs`、`src/domain/conversation/`、`src/application/agent_actor.rs`、`src/domain/agent/state.rs`、`src/domain/events/agent.rs`、`src/service/llm.rs`、`src/infrastructure/genai.rs`、`src/app.rs`、`tests/`、`docs/llm-implementation-status.md`、`docs/ddd-analysis.md`。
+- 实施（2026-12-05）：
+  - 完成 `conversation.rs` + `conversation/` 目录拆分，`ContextValidator` 移入 `conversation/validator.rs`。
+  - 新增 `ChatModel` / `ChatModelError`，`LlmService` 实现契约，`LlmRequestHandler` / `App` 依赖 trait object；genai 映射降为 crate 私有。
+  - 新增 `ModelTurn`、`ToolCallBatch`、`ToolResultBatch`；空响应可表示，工具配对与名称校验进入批类型。
+  - 消息构造和反序列化接入批次校验；`ToolSpec` 与工具列表增加结构不变量。
+  - provider 元数据收口为 crate 私有 hints，`ChatModel` 及 canonical 类型是唯一对外契约。
+  - `ModelTurn` 增加模型标识；`Usage` 使用非负 `TokenCount`。

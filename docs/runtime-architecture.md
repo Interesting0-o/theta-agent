@@ -105,14 +105,15 @@ App::shutdown()
 已补：
 
 - `LLMFailed`
-- `ToolCallFailed`
+- per-call 工具错误结果（`ToolCallResponse` 中的 `ToolResultStatus::Error`）
+- `ToolCallFailed`（保留为执行器级失败通道）
 
 并把 DLQ 限定为消息无法投递、消费者 panic、路由/downcast 失败。业务 effect
 失败会作为结果回到原 Agent：
 
 - LLM 失败：`AgentActor` 接收并记录日志，不自动重试、不修改上下文；
-- 工具失败：`AgentActor` 为全部原始调用生成失败观测，再发起下一轮 LLM 请求，
-  保证工具调用与结果仍然配对；
+- 工具失败：`ToolCallHandler` 为每个调用生成独立结果（成功或 Error），
+  `AgentActor` 记录后继续下一轮 LLM 请求，保证工具调用与结果仍然配对；
 - `PrintOutput` 消费失败事件并输出到 stderr。
 
 ### P1：保持现有路由和 Mailbox

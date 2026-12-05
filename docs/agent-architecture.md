@@ -2,7 +2,7 @@
 
 状态：设计草案，尚未实现。
 
-相关文档：[Command 系统设计](./command-system.md)、[Checkpoint 与评估设计](./checkpoint-evaluation.md)、[最小 ReAct Agent 与审核链路](./minimal-react-agent.md)。
+相关文档：[工具系统设计（DDD 建模稿）](./tool-system.md)、[上下文工程设计（DDD 建模稿）](./context-engineering.md)、[代码智能与 LSP 支持设计](./lsp-system.md)、[多 Agent 协作设计（DDD 建模稿）](./multi-agent-system.md)、[Command 系统设计](./command-system.md)、[Checkpoint 与评估设计](./checkpoint-evaluation.md)、[最小 ReAct Agent 与审核链路](./minimal-react-agent.md)。
 
 已确认的基础设施事实：[基础设施调研结论](./infrastructure-findings.md)。
 
@@ -34,7 +34,7 @@ theta 的 coding agent 需要覆盖：
 - **状态由数据库管理**：`AgentState` 显式携带 `state_id`，事件信封也必须携带同一个 `state_id`。
 - **Agent Actor 是唯一状态写者**：状态和事件在同一数据库事务中提交，通过 `version` 做乐观锁。
 - **工具分为普通工具（能力工具）和编排工具**：普通工具扩展外部能力，可以走本侧沙箱或 MCP；编排工具只操作 agent 自身状态和控制流，必须留在本侧。
-- **MCP 只承载能力工具**：MCP 是部署边界，不是安全边界；命令行等高风险工具仍需统一的权限、审批和沙箱策略。
+- **MCP 控制面可作为编排工具，数据面只承载能力工具**：连接、发现、启停属于本侧控制面；MCP 暴露的具体工具仍按能力工具执行和审计。MCP 是部署边界，不是安全边界；命令行等高风险工具仍需统一的权限、审批和沙箱策略。
 
 ## 2. 节点模型
 
@@ -43,7 +43,7 @@ theta 的 coding agent 需要覆盖：
 | 节点 | 消费 | 生产 | 持有的状态 |
 |---|---|---|---|
 | LLM 节点 | `LlmRequest` / `ContextBuilt` | `LlmDelta`、`LlmResponse`、`ToolCallRequested` | 模型客户端配置、请求级缓存；不持有会话状态 |
-| 能力工具执行器 | `ToolCallRequested`（能力工具） | `ToolCallCompleted`、`ToolCallFailed` | 进行中的调用、幂等键、副作用账本 |
+| 能力工具执行器 | `ToolCallRequested`（能力工具） | per-call `ToolResult`；执行器级失败用 `ToolCallFailed` | 进行中的调用、幂等键、副作用账本 |
 | 编辑器 | `FileEditRequested` | `FileEditCompleted`、`FileEditFailed` | 文件锁、修改记录、回滚信息 |
 | 命令执行器 | `CommandExecRequested` | `CommandOutput`、`CommandExited` | 进程表、stdout/stderr 流、取消句柄 |
 | 上下文组装器 | `AgentStateChanged`、`MemoryUpdated` | `LlmRequest` | 上下文缓存、token 预算、压缩摘要 |
@@ -75,7 +75,7 @@ LLM 节点本身不保存会话历史。它只根据请求中携带的上下文�
 - LLM 调用可以被记录、重放和替换；
 - 会话状态只存在于 Agent Actor 中。
 
-当前实现中，LLM 节点依赖 `LlmService`，由服务直接持有 genai client 并组合上下文校验；会话事实来源是 `domain::conversation` 的自有 IR，`infrastructure/genai` 负责与 genai 类型双向映射，厂商协议、认证和端点仍由 genai 承担，节点保持无状态。LLM 调用失败通过 `LLMFailed` 回传 Agent 和输出适配器；工具执行失败通过 `ToolCallFailed` 转成失败观测，而不是只进入死信队列。
+当前实现中，LLM 节点依赖 `LlmService`，由服务直接持有 genai client 并组合上下文校验；会话事实来源是 `domain::conversation` 的自有 IR，`infrastructure/genai` 负责与 genai 类型双向映射，厂商协议、认证和端点仍由 genai 承担，节点保持无状态。LLM 调用失败通过 `LLMFailed` 回传 Agent 和输出适配器；工具执行失败默认作为 per-call `ToolResultStatus::Error` 回到 Agent，`ToolCallFailed` 保留为执行器级失败通道，而不是只进入死信队列。
 
 ### 2.3 工具分类：普通工具（能力工具）与编排工具
 
@@ -113,7 +113,7 @@ pub enum ToolBackend {
 
 ### 2.4 能力工具节点：消费者兼生产者
 
-能力工具节点消费 `ToolCallRequested`，执行后生产 `ToolCallCompleted` 或 `ToolCallFailed`。
+能力工具节点消费 `ToolCallRequested`，执行后为每个调用生产成功或失败的 `ToolResult`；执行器级失败才使用 `ToolCallFailed`。
 
 建议不要为每个工具注册一个消费者并让它们自行过滤，而是：
 
@@ -527,7 +527,7 @@ Skill：
 
 - `SkillLoader` 读取 manifest，注册能力工具、编排工具、命令和上下文提供者；
 - 编排工具只能注册到本侧 AgentActor，不能导出给 MCP 或外部进程；
-- skill 的激活状态属于能力注册表，不属于某个 agent 的会话状态；
+- skill 的安装、清单和可用性属于能力注册表；激活绑定属于会话的 `ActiveSkillSet`，用于按会话插拔；
 - 如果 skill 有 per-agent 状态，通过事件和 agent 自己的 `ContextState` 管理；
 - 插件加载失败进入死信或启动错误，不影响已有 agent 状态。
 
@@ -588,7 +588,7 @@ ToolCallRequested
   -> kind == Capability
        -> ToolExecutor
        -> 本侧沙箱 / MCP
-       -> ToolCallCompleted / ToolCallFailed
+       -> per-call ToolResult（成功/失败）
 
   -> kind == Orchestration
        -> AgentActor
@@ -603,7 +603,7 @@ ToolCallRequested
 - 超时和取消；
 - 幂等键和副作用账本；
 - 输出大小限制和流式输出；
-- 发布 `ToolCallCompleted` / `ToolCallFailed`；
+- 发布 per-call `ToolResult`；执行器级失败发布 `ToolCallFailed`；
 - 失败进入死信或重试策略。
 
 命令行工具额外要求：
@@ -629,7 +629,7 @@ ToolCallRequested
 - askuser 等控制流操作需要保存 pending 状态并支持恢复；
 - 长期记忆写入要经过 memory store 的事务接口，不能直接写文件。
 
-MCP 只承载能力工具。MCP 工具适配为同样的 `ToolDescriptor`（`backend = Mcp`），agent 和 LLM 不需要区分本地工具与 MCP 工具，但执行器仍要按服务器身份、信任级别和风险策略做校验。MCP 不是安全边界。
+MCP 的管理面（连接、发现、启停）属于编排工具；连接成功后，MCP 工具进入普通工具目录，与内置能力工具平级。MCP 工具适配为同样的 `ToolDescriptor`（`backend = Mcp`），使用同一个 ToolExecutor、ToolExecution 和审批链路；agent 和 LLM 不需要区分本地工具与 MCP 工具，但执行器仍要按服务器身份、信任级别和风险策略做校验。MCP 不是安全边界。
 
 ## 7. 建议的模块划分
 
