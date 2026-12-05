@@ -46,11 +46,12 @@ impl InMemoryRepository {
 #[async_trait]
 impl AgentStateRepository for InMemoryRepository {
     async fn create(&self, state: Arc<AgentState>) -> Result<(), AgentStateError> {
+        let state_id = state.state_id();
         let mut states = self.write();
-        if states.contains_key(&state.state_id) {
-            return Err(AgentStateError::AlreadyExists(state.state_id));
+        if states.contains_key(&state_id) {
+            return Err(AgentStateError::AlreadyExists(state_id));
         }
-        states.insert(state.state_id, state);
+        states.insert(state_id, state);
         Ok(())
     }
 
@@ -61,12 +62,33 @@ impl AgentStateRepository for InMemoryRepository {
         Ok(self.read().get(&state_id).cloned())
     }
 
-    async fn update(&self, state: Arc<AgentState>) -> Result<(), AgentStateError> {
+    async fn update(
+        &self,
+        state_id: AgentStateId,
+        expected_revision: u64,
+        state: Arc<AgentState>,
+    ) -> Result<(), AgentStateError> {
+        if state.state_id() != state_id {
+            return Err(AgentStateError::StateIdMismatch {
+                expected: state_id,
+                actual: state.state_id(),
+            });
+        }
+
         let mut states = self.write();
-        let entry = states
-            .get_mut(&state.state_id)
-            .ok_or(AgentStateError::NotFound(state.state_id))?;
-        *entry = state;
+        let current = states
+            .get(&state_id)
+            .ok_or(AgentStateError::NotFound(state_id))?;
+        if current.revision() != expected_revision {
+            return Err(AgentStateError::RevisionConflict {
+                expected: expected_revision,
+                actual: current.revision(),
+            });
+        }
+
+        let next_revision = expected_revision + 1;
+        let next = Arc::new((*state).clone().with_revision(next_revision));
+        states.insert(state_id, next);
         Ok(())
     }
 
