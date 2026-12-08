@@ -2,6 +2,7 @@
 
 pub(crate) mod genai_adapter;
 pub(crate) mod genai_mapping;
+pub mod in_memory_event_store;
 pub mod in_memory_outbox;
 pub mod in_memory_processed;
 pub mod in_memory_repo;
