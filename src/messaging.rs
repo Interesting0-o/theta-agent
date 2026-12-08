@@ -5,6 +5,7 @@
 pub mod consumer;
 pub mod event;
 pub mod id;
+pub mod outbox;
 pub mod processed;
 pub mod producer;
 pub mod publisher;
@@ -14,6 +15,7 @@ pub mod subscriber;
 pub use consumer::Consumer;
 pub use event::{BoxError, Event, EventEnvelope, EventError, EventScope};
 pub use id::{AgentStateId, EventId, RunId};
+pub use outbox::Outbox;
 pub use processed::ProcessedMessages;
 pub use producer::Producer;
 pub use publisher::{PublishError, Publisher};
