@@ -155,7 +155,7 @@ App::shutdown()
 | 背压 | 主队列有界，订阅者通道有界 | 中间投递队列无界，慢订阅者内存仍可能无限增长 |
 | 顺序 | 单个订阅者内部 FIFO | 不保证跨订阅者、跨事件类型、跨 Producer、跨 run 的全局顺序；`sequence` 字段未由运行时分配或校验 |
 | 幂等 | `ProcessedMessages` 端口 + `IdempotentConsumer`（内存测试替身） | 状态消费者仍需把去重标记写入 UoW；持久化去重表待落库 |
-| 事务 | 无 | 状态提交与 effect 发布不是原子的；publish 失败时状态已写入但 effect 丢失；没有 outbox |
+| 事务 | `Outbox` 端口与“先发布、后标记”的 `OutboxWorker` 已存在（未接入 App/mailbox） | 状态提交与 effect 发布仍不是原子的；没有 UnitOfWork；publish 失败时状态已写入但 effect 丢失 |
 
 严格说，当前只能依赖“单个订阅者内部有序”；从系统整体看，顺序性、幂等性、事务性都不可依赖。
 
@@ -181,8 +181,9 @@ App::shutdown()
 因此当前顺序应该是：
 
 1. ~~先补运行时生命周期和失败语义~~（已完成）；
-2. 再做持久化与 outbox；
-3. 最后在持久化基础上实现顺序、幂等和事务保证。
+2. 先完成 SQLite 之前的语义与接线（见 §8）；
+3. 再做持久化与 outbox；
+4. 最后在持久化基础上实现顺序、幂等和事务保证。
 
 [D13](./open-decisions.md) 已落地：`domain::conversation` 是持久化事实来源，genai client 与 `ChatModel` 实现只存在于 `infrastructure/genai_adapter`，wire 类型转换只存在于 `infrastructure/genai_mapping`。
 
@@ -191,5 +192,91 @@ App::shutdown()
 - `runtime` 保持“投递层”定位，不急着变成完整 Actor runtime。
 - TaskGroup、App 生命周期、effect 失败事件已落地。
 - 保留 `TypeId + AgentMailbox` 的两级路由。
-- 下一步是持久化与 outbox；顺序性、幂等性、事务性作为持久化阶段的目标，
-  不在当前内存层假装实现。
+- 下一步不是直接写 SQLite，而是先完成 §8 的事务边界、事件事实、outbox 接线和幂等接线；
+  SQLite 只替换这些端口的实现，不应引入新语义。
+
+## 8. SQLite 之前的剩余工作（2026-12-08）
+
+当前完成度：事件契约已经具备基础（`SubscriberId`、稳定事件名、`EventRecord`/`EventRegistry`、`ProcessedMessages`、`Outbox`、`EventStore`），但全部是内存测试替身；`AgentMailbox` 仍是“仓储更新后直接 publish”。在 SQLite 之前必须先固化语义，SQLite 只替换实现。
+
+### 8.1 能力矩阵
+
+| 能力 | 当前状态 | SQLite 前必须补 |
+|---|---|---|
+| 顺序 | 单订阅者 FIFO；`sequence` 字段已有但无分配器 | UoW 提交时统一分配 `(state_id, sequence)`；事件日志按序读取 |
+| 幂等 | `ProcessedMessages` 端口与 `IdempotentConsumer` 已存在 | 状态消费者把 processed mark 放进 UoW；否则重复投递仍会重复改状态 |
+| 事务 | mailbox 仍 `repo.update` 后直接 `publisher.publish` | `UnitOfWork` 契约 + mailbox 迁移：状态 CAS + agent_events + outbox + processed 同事务 |
+| at-least-once / 恢复 | 内存队列；outbox 只有 `run_once` | 常驻 outbox 循环、重试/退避、App 装配、关闭时 drain；发布后崩溃的重复路径测试 |
+| 背压 | 主队列有界；forwarder 是无界队列 | 有界投递策略或明确溢出策略，避免慢订阅者无限占内存 |
+| 生命周期 | shutdown 基于 abort；consume 的临时 spawn 不在 TaskGroup | 优雅 drain、消费任务纳管；事务提交期间不能被 abort |
+| 死信/重放 | 有界死信，无重放流程 | 重放也经过 `ProcessedMessages`，不能绕过幂等 |
+| effect 幂等 | 只有通用消费去重 | 状态消费者原子 mark；工具 `(state_id, call_id)`、LLM pending/correlation 后续补 |
+| 观测 | published/delivered/dead_lettered/pending | 可选：去重跳过数、outbox backlog、重试次数、replay lag |
+
+### 8.2 必须先完成的语义与接线
+
+1. **确定 event log 语义（最关键）**
+   - 当前 `AgentActor` 只追加消息、发布 effect，没有产生 `UserMessageAccepted`、`LlmCompletionRecorded` 这类 domain event；
+   - 没有 domain event，`agent_events` 没有可回放的事实；
+   - 必须二选一：A. 定义并让 Actor 产生 domain events；B. 明确第一版只做状态快照 + outbox，事件日志/回放延后并同步文档。
+
+2. **UnitOfWork 契约与 mailbox 迁移**
+   - 建议提交结构包含：`state_id`、`expected_version`、`new_state_json`、`new_last_sequence`、`domain_events`、`outbox_events`、`processed`；
+   - UoW 内部完成状态 CAS、事件追加、outbox 写入和 processed mark；
+   - `sequence` 在 commit 时分配，domain events 与 outbox 共用同一 per-state 空间；
+   - mailbox 不再直接 publish，只提交 UoW；
+   - `AgentActor` 把 `event_id`/`SubscriberId` 传给 mailbox，供原子去重。
+
+3. **AgentState 增加持久化字段**
+   - 当前只有 `state_id/revision/context`，缺少 `last_sequence`；
+   - 需要明确 `state_json` 的形状；`PersistedConversation` 只包含消息，不够；
+   - 否则 UoW 无法恢复 sequence、CAS 后的状态和事件日志水位。
+
+4. **Outbox 常驻循环与 App 装配**
+   - `run_once` 不够，需要后台循环、批量大小、间隔/退避和取消；
+   - 解码失败的 poison event 需要隔离/死信策略；
+   - App 启停顺序：停止生产 -> drain dispatcher -> 完成当前 outbox 批次 -> 关闭；
+   - Outbox/Processed/EventStore 在 bootstrap 中构造并注入。
+
+5. **状态消费者原子幂等**
+   - `AgentMailbox::execute` 需要接收订阅者 ID 和 `event_id`；
+   - processed mark 与状态 CAS、事件、outbox 同事务；
+   - 普通消费者继续使用 `IdempotentConsumer`，但文档必须明确其非事务语义。
+
+6. **Runtime 生命周期与背压**
+   - 优雅 shutdown/drain，避免中途 abort 事务；
+   - consume 的 spawn 纳入 TaskGroup；
+   - forwarder 无界队列改为有界或明确丢弃/阻塞策略；
+   - 死信重放路径接入幂等。
+
+7. **保留策略接口**
+   - `processed_messages` 保留期必须覆盖所有可能重放来源；
+   - 提供“最大重放窗口”或“保留 horizon”的显式接口，而不是固定 TTL；
+   - 清理条件：outbox、死信、事件日志、手工回放、备份/审计入口都已裁剪。
+
+### 8.3 SQLite 阶段才做的事
+
+- 决定 D2：sqlx 0.9 + SQLite 还是 rusqlite（仍未决）；
+- schema/migrations：`agent_states`、`agent_events`、`event_outbox`、`processed_messages`；
+- CAS、`BEGIN IMMEDIATE`、busy 重试、WAL；
+- 真实事务测试：CAS 冲突、publish 失败、publish 后崩溃、重复投递；
+- processed 保留策略实现（按最大可能重放窗口清理，不是 TTL）；
+- checkpoint / workspace 快照（D3 仍待定）。
+
+### 8.4 建议顺序
+
+1. 决定 event log 语义（domain events 或 snapshot-only）和 D2；
+2. 定义 UoW + `AgentState.last_sequence` + `state_json`；
+3. mailbox 改为 UoW；状态消费者原子 processed mark；
+4. outbox 常驻 worker + App 装配 + crash-window 测试；
+5. 优雅关闭、背压、死信重放；
+6. SQLite 实现并替换内存替身。
+
+### 8.5 待决问题
+
+- event log 第一版是否必须有 domain events，还是接受 snapshot-only；
+- D2 持久化选型；
+- `state_json` 是完整 `AgentState` 序列化，还是 `PersistedConversation + metadata`；
+- outbox poison event 是进入死信、隔离表，还是阻塞队列等待人工处理；
+- processed 保留 horizon 的权威来源（事件日志、outbox、死信、备份策略）；
+- shutdown 与 UoW 提交的交互：当前批次完成后退出，还是允许中止并回滚。
