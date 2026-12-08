@@ -31,8 +31,23 @@ fn domain_does_not_depend_on_genai() {
 }
 
 #[test]
-fn genai_chat_is_confined_to_the_adapter() {
-    let allowed = manifest_path("src/infrastructure/genai.rs");
+fn service_does_not_depend_on_genai() {
+    let mut files = Vec::new();
+    rust_files(&manifest_path("src/service"), &mut files);
+
+    for file in files {
+        let source = std::fs::read_to_string(&file).expect("read service source");
+        assert!(
+            !source.contains("genai::"),
+            "service module must not reference genai: {}",
+            file.display()
+        );
+    }
+}
+
+#[test]
+fn genai_chat_is_confined_to_the_mapping_module() {
+    let allowed = manifest_path("src/infrastructure/genai_mapping.rs");
     let mut files = Vec::new();
     rust_files(&manifest_path("src"), &mut files);
 
@@ -43,7 +58,7 @@ fn genai_chat_is_confined_to_the_adapter() {
         let source = std::fs::read_to_string(&file).expect("read source");
         assert!(
             !source.contains("genai::chat"),
-            "genai::chat must only appear in infrastructure/genai.rs: {}",
+            "genai::chat must only appear in infrastructure/genai_mapping.rs: {}",
             file.display()
         );
     }

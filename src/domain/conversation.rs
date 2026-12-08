@@ -1,7 +1,7 @@
 //! 与厂商无关的会话中间表示。
 //!
 //! 该模块是 theta 持久化和事件使用的会话事实来源。厂商 SDK 类型只能出现在
-//! `infrastructure::genai` 的映射层，不能进入这里。
+//! `infrastructure::genai_adapter` / `genai_mapping`，不能进入这里。
 //!
 //! 消息按角色分型：角色只允许自己合法的内容类型，非法组合无法构造。
 //!
@@ -11,7 +11,7 @@
 //!   外层可依赖的语义类型；
 //! - [`StateInvariant`] 校验运行中状态，[`SendableContext`] 校验出站上下文；
 //! - provider 专有元数据不对外暴露，只由适配器在 ACL 内部读写；
-//! - `infrastructure::genai` 是 [`ChatModel`] 的实现，不是外层契约。
+//! - `infrastructure::genai_adapter` 是 [`ChatModel`] 的实现，`genai_mapping` 负责 wire 映射；二者都不是外层契约。
 
 mod contract;
 mod error;

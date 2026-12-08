@@ -1,19 +1,18 @@
 //! LLM 应用服务。
 //!
-//! 会话事实来源是 `domain::conversation` 的自有 IR；本服务在调用边界通过
-//! `infrastructure::genai` 与 genai 类型互转。服务负责配置解析、上下文校验、
-//! 模型调用以及后续的超时、重试和限流策略。
+//! 传输实现位于 `infrastructure::genai_adapter`；本服务只依赖 domain
+//! [`ChatModel`] 端口，负责调用前的上下文校验以及后续的超时、重试和限流
+//! 策略。
 
-use genai::adapter::AdapterKind;
-use genai::resolver::{AuthData, Endpoint, ProviderConfig};
-use genai::{Client, ModelIden, ModelSpec};
-use secrecy::{ExposeSecret, SecretString};
+use std::sync::Arc;
+
+use secrecy::SecretString;
 
 use crate::config::{Config, config};
 use crate::domain::conversation::{
     ChatModel, ChatModelError, ChatRequest, ChatResponse, ContextValidator,
 };
-use crate::infrastructure::genai::{request_to_genai, response_from_genai};
+use crate::infrastructure::genai_adapter::{GenaiChatModel, GenaiConfig};
 
 /// LLM 服务配置。
 #[derive(Clone)]
@@ -40,16 +39,15 @@ impl LlmConfig {
     }
 }
 
-/// 封装 genai 调用与上下文校验的应用服务。
+/// 在模型端口上叠加校验与策略的 LLM 应用服务。
 pub struct LlmService {
-    client: Client,
-    model: ModelIden,
+    model: Arc<dyn ChatModel>,
     validator: ContextValidator,
 }
 
 impl LlmService {
     /// 读取全局配置并创建服务。
-    pub fn new() -> genai::Result<Self> {
+    pub fn new() -> Result<Self, ChatModelError> {
         Self::with_config(LlmConfig::from_global(config()))
     }
 
@@ -57,85 +55,32 @@ impl LlmService {
     ///
     /// 测试或需要多模型路由的调用方可以独立构造 [`LlmConfig`]，不依赖全局
     /// 配置。
-    pub fn with_config(config: LlmConfig) -> genai::Result<Self> {
-        let adapter_kind = resolve_adapter_kind(&config.provider)?;
-        let model = ModelIden::new(adapter_kind, config.model);
-        let auth = AuthData::from_single(config.api_key.expose_secret());
-        let provider_config = if config.base_url.is_empty() {
-            ProviderConfig::from_auth(auth)
-        } else {
-            ProviderConfig::from((
-                Endpoint::from_owned(normalize_base_url(&config.base_url)),
-                auth,
-            ))
-        };
-        let client = Client::builder()
-            .with_adapter_kind(adapter_kind)
-            .append_provider_config(adapter_kind, provider_config)
-            .build()?;
-        Ok(Self {
-            client,
+    pub fn with_config(config: LlmConfig) -> Result<Self, ChatModelError> {
+        let model = GenaiChatModel::with_config(GenaiConfig {
+            api_key: config.api_key,
+            base_url: config.base_url,
+            model: config.model,
+            provider: config.provider,
+        })?;
+        Ok(Self::with_model(Arc::new(model)))
+    }
+
+    /// 使用外部模型端口创建服务。
+    ///
+    /// 测试或需要替换 transport 的调用方可以注入自定义 [`ChatModel`]。
+    pub fn with_model(model: Arc<dyn ChatModel>) -> Self {
+        Self {
             model,
             validator: ContextValidator,
-        })
+        }
     }
 }
 
 #[async_trait::async_trait]
 impl ChatModel for LlmService {
-    /// 校验 domain 上下文、映射为 genai 请求并执行一次补全。
+    /// 校验 domain 上下文后委托给模型端口。
     async fn complete(&self, request: ChatRequest) -> Result<ChatResponse, ChatModelError> {
         self.validator.validate(request.messages())?;
-        let request = request_to_genai(&request)
-            .map_err(|error| ChatModelError::Unsupported(error.to_string()))?;
-        let response = self
-            .client
-            .exec_chat(ModelSpec::Iden(self.model.clone()), request, None)
-            .await
-            .map_err(chat_model_error)?;
-        response_from_genai(response)
-            .map_err(|error| ChatModelError::Unsupported(error.to_string()))
+        self.model.complete(request).await
     }
-}
-
-fn chat_model_error(error: genai::Error) -> ChatModelError {
-    let retryable = error
-        .status()
-        .map(|status| {
-            let status = status.as_u16();
-            status == 408 || status == 429 || (500..600).contains(&status)
-        })
-        .unwrap_or(false);
-    ChatModelError::Unavailable {
-        retryable,
-        message: error.to_string(),
-    }
-}
-
-fn normalize_base_url(base_url: &str) -> String {
-    let (path, suffix) = match base_url.find(['?', '#']) {
-        Some(index) => (&base_url[..index], &base_url[index..]),
-        None => (base_url, ""),
-    };
-    if path.ends_with('/') {
-        format!("{path}{suffix}")
-    } else {
-        format!("{path}/{suffix}")
-    }
-}
-
-fn resolve_adapter_kind(provider: &str) -> genai::Result<AdapterKind> {
-    let lower = provider.trim().to_ascii_lowercase();
-    let normalized = match lower.as_str() {
-        "" | "openai-compatible" | "openai_chat" | "chat_completions" => "openai",
-        "openai-responses" | "openai_responses" | "responses" => "openai_resp",
-        "bedrock" => "bedrock_api",
-        "claude" => "anthropic",
-        "google" => "gemini",
-        "openrouter" => "open_router",
-        other => other,
-    };
-    AdapterKind::from_lower_str(normalized).ok_or_else(|| {
-        genai::Error::Internal(format!("unsupported chat model provider `{provider}`"))
-    })
 }
