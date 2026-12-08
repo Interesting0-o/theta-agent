@@ -1,7 +1,15 @@
 use serde_json::json;
-use theta::domain::events::agent::UserInput;
+use theta::bootstrap;
+use theta::domain::conversation::{
+    AssistantMessage, ChatRequest, ChatResponse, ToolCall, ToolCallBatch, ToolResult,
+    ToolResultBatch,
+};
+use theta::domain::events::agent::{
+    LLMCompleted, LLMFailed, LLMRequest, ToolCallFailed, ToolCallRequest, ToolCallResponse,
+    UserInput,
+};
 use theta::messaging::{
-    AgentStateId, CodecError, EventEnvelope, EventId, EventRegistry, EventScope, RunId,
+    AgentStateId, CodecError, Event, EventEnvelope, EventId, EventRegistry, EventScope, RunId,
 };
 
 const USER_INPUT_KIND: &str = "theta.agent.user_input.v1";
@@ -98,4 +106,60 @@ fn kind_mismatch_is_rejected_at_encode_time() {
 
     let error = envelope.to_record(&registry).unwrap_err();
     assert!(matches!(error, CodecError::UnknownKind(kind) if kind == USER_INPUT_KIND));
+}
+
+fn assert_roundtrip<E: Event>(registry: &EventRegistry, event: E) {
+    let envelope = EventEnvelope::new(scope(), event).with_sequence(1);
+    let record = envelope.to_record(registry).unwrap();
+    let decoded = record.clone().into_envelope(registry).unwrap();
+    assert_eq!(decoded.event_name(), record.kind);
+    assert_eq!(decoded.to_record(registry).unwrap(), record);
+}
+
+#[test]
+fn all_registered_events_roundtrip() {
+    let registry = bootstrap::event_registry();
+    let call = ToolCall::new("call_1", "echo", json!({"text": "hi"})).unwrap();
+    let calls = ToolCallBatch::try_new(vec![call.clone()]).unwrap();
+    let result = ToolResult::success(&call, "ok");
+    let results = ToolResultBatch::try_new(vec![result]).unwrap();
+
+    assert_roundtrip(
+        &registry,
+        UserInput {
+            input: "hello".to_string(),
+        },
+    );
+    assert_roundtrip(
+        &registry,
+        LLMRequest {
+            request: ChatRequest::from_user("hi"),
+        },
+    );
+    assert_roundtrip(
+        &registry,
+        LLMCompleted {
+            response: Box::new(ChatResponse::new(AssistantMessage::from_text("ok"))),
+        },
+    );
+    assert_roundtrip(
+        &registry,
+        LLMFailed {
+            error: "boom".to_string(),
+        },
+    );
+    assert_roundtrip(
+        &registry,
+        ToolCallRequest {
+            calls: calls.clone(),
+        },
+    );
+    assert_roundtrip(&registry, ToolCallResponse { results });
+    assert_roundtrip(
+        &registry,
+        ToolCallFailed {
+            calls,
+            error: "boom".to_string(),
+        },
+    );
 }

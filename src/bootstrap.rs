@@ -5,8 +5,13 @@
 use std::sync::Arc;
 
 use crate::config::config;
+use crate::domain::events::agent::{
+    LLM_COMPLETED_KIND, LLM_FAILED_KIND, LLM_REQUEST_KIND, LLMCompleted, LLMFailed, LLMRequest,
+    TOOL_CALL_FAILED_KIND, TOOL_CALL_REQUEST_KIND, TOOL_CALL_RESPONSE_KIND, ToolCallFailed,
+    ToolCallRequest, ToolCallResponse, USER_INPUT_KIND, UserInput,
+};
 use crate::infrastructure::in_memory_repo::InMemoryRepository;
-use crate::messaging::SubscriberId;
+use crate::messaging::{EventRegistry, SubscriberId};
 use crate::runtime::{Dispatcher, EventPublisher, TaskGroup};
 use crate::service::mailbox::AgentMailbox;
 
@@ -19,6 +24,33 @@ pub const LLM_REQUEST_HANDLER_SUBSCRIBER: SubscriberId =
 pub const TOOL_CALL_HANDLER_SUBSCRIBER: SubscriberId = SubscriberId::new("theta.tool.call_handler");
 /// 终端输出处理器的稳定订阅者标识。
 pub const PRINT_OUTPUT_SUBSCRIBER: SubscriberId = SubscriberId::new("theta.output.print");
+
+/// 创建包含当前所有可持久化事件的事件注册表。
+pub fn event_registry() -> EventRegistry {
+    let mut registry = EventRegistry::new();
+    registry
+        .register::<UserInput>(USER_INPUT_KIND)
+        .expect("register UserInput");
+    registry
+        .register::<LLMRequest>(LLM_REQUEST_KIND)
+        .expect("register LLMRequest");
+    registry
+        .register::<LLMCompleted>(LLM_COMPLETED_KIND)
+        .expect("register LLMCompleted");
+    registry
+        .register::<LLMFailed>(LLM_FAILED_KIND)
+        .expect("register LLMFailed");
+    registry
+        .register::<ToolCallRequest>(TOOL_CALL_REQUEST_KIND)
+        .expect("register ToolCallRequest");
+    registry
+        .register::<ToolCallResponse>(TOOL_CALL_RESPONSE_KIND)
+        .expect("register ToolCallResponse");
+    registry
+        .register::<ToolCallFailed>(TOOL_CALL_FAILED_KIND)
+        .expect("register ToolCallFailed");
+    registry
+}
 
 /// 按全局配置创建事件分发器。
 pub fn dispatcher() -> Dispatcher {

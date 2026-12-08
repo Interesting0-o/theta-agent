@@ -8,6 +8,21 @@ use serde::{Deserialize, Serialize};
 use crate::domain::conversation::{ChatRequest, ChatResponse, ToolCallBatch, ToolResultBatch};
 use crate::messaging::Event;
 
+/// 用户输入事件名。
+pub const USER_INPUT_KIND: &str = "theta.agent.user_input.v1";
+/// LLM 补全请求事件名。
+pub const LLM_REQUEST_KIND: &str = "theta.agent.llm_completion_requested.v1";
+/// LLM 补全完成事件名。
+pub const LLM_COMPLETED_KIND: &str = "theta.agent.llm_completion_recorded.v1";
+/// LLM 补全失败事件名。
+pub const LLM_FAILED_KIND: &str = "theta.agent.llm_completion_failed.v1";
+/// 工具调用请求事件名。
+pub const TOOL_CALL_REQUEST_KIND: &str = "theta.tool.call_requested.v1";
+/// 工具结果记录事件名。
+pub const TOOL_CALL_RESPONSE_KIND: &str = "theta.tool.result_recorded.v1";
+/// 工具执行失败事件名。
+pub const TOOL_CALL_FAILED_KIND: &str = "theta.tool.execution_failed.v1";
+
 /// 用户输入事件，由 CLI 或上层入口发布给 agent。
 #[derive(Clone, Serialize, Deserialize)]
 pub struct UserInput {
@@ -17,7 +32,7 @@ pub struct UserInput {
 
 impl Event for UserInput {
     fn event_name(&self) -> &'static str {
-        "theta.agent.user_input.v1"
+        USER_INPUT_KIND
     }
 }
 
@@ -32,7 +47,7 @@ pub struct LLMRequest {
 
 impl Event for LLMRequest {
     fn event_name(&self) -> &'static str {
-        "theta.agent.llm_completion_requested.v1"
+        LLM_REQUEST_KIND
     }
 }
 
@@ -48,7 +63,7 @@ pub struct LLMCompleted {
 
 impl Event for LLMCompleted {
     fn event_name(&self) -> &'static str {
-        "theta.agent.llm_completion_recorded.v1"
+        LLM_COMPLETED_KIND
     }
 }
 
@@ -64,7 +79,7 @@ pub struct LLMFailed {
 
 impl Event for LLMFailed {
     fn event_name(&self) -> &'static str {
-        "theta.agent.llm_completion_failed.v1"
+        LLM_FAILED_KIND
     }
 }
 
@@ -80,7 +95,7 @@ pub struct ToolCallRequest {
 
 impl Event for ToolCallRequest {
     fn event_name(&self) -> &'static str {
-        "theta.tool.call_requested.v1"
+        TOOL_CALL_REQUEST_KIND
     }
 }
 
@@ -93,7 +108,7 @@ pub struct ToolCallResponse {
 
 impl Event for ToolCallResponse {
     fn event_name(&self) -> &'static str {
-        "theta.tool.result_recorded.v1"
+        TOOL_CALL_RESPONSE_KIND
     }
 }
 
@@ -112,7 +127,7 @@ pub struct ToolCallFailed {
 
 impl Event for ToolCallFailed {
     fn event_name(&self) -> &'static str {
-        "theta.tool.execution_failed.v1"
+        TOOL_CALL_FAILED_KIND
     }
 }
 
