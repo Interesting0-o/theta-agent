@@ -3,6 +3,8 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Deref;
 
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
 use super::error::ConversationError;
 use super::tool::{ToolCall, ToolResult};
 
@@ -49,6 +51,25 @@ impl ToolCallBatch {
     /// 消费批次并返回调用列表。
     pub fn into_calls(self) -> Vec<ToolCall> {
         self.calls
+    }
+}
+
+impl Serialize for ToolCallBatch {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        self.calls.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for ToolCallBatch {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let calls = Vec::<ToolCall>::deserialize(deserializer)?;
+        Self::try_new(calls).map_err(serde::de::Error::custom)
     }
 }
 
@@ -151,6 +172,25 @@ impl ToolResultBatch {
     /// 消费批次并返回结果列表。
     pub fn into_results(self) -> Vec<ToolResult> {
         self.results
+    }
+}
+
+impl Serialize for ToolResultBatch {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        self.results.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for ToolResultBatch {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let results = Vec::<ToolResult>::deserialize(deserializer)?;
+        Self::try_new(results).map_err(serde::de::Error::custom)
     }
 }
 
