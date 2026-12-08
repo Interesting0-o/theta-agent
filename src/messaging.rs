@@ -7,9 +7,11 @@ pub mod event;
 pub mod id;
 pub mod producer;
 pub mod publisher;
+pub mod subscriber;
 
 pub use consumer::Consumer;
 pub use event::{BoxError, Event, EventEnvelope, EventError, EventScope};
 pub use id::{AgentStateId, EventId, RunId};
 pub use producer::Producer;
 pub use publisher::{PublishError, Publisher};
+pub use subscriber::SubscriberId;

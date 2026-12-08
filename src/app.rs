@@ -68,15 +68,18 @@ impl App {
             bootstrap::in_memory_mailbox_with_tasks(dispatcher.publisher(), tasks.clone());
         let actor = Arc::new(AgentActor::new(mailbox));
 
-        dispatcher.subscribe::<ContextEvent, _>(Arc::clone(&actor));
-        dispatcher.subscribe::<LLMRequest, _>(LlmRequestHandler::new(
-            Arc::new(dispatcher.publisher()),
-            llm,
-        ));
-        dispatcher.subscribe::<ContextEvent, _>(PrintOutput::new());
-        dispatcher.subscribe::<ToolCallRequest, _>(ToolCallHandler::new(Arc::new(
-            dispatcher.publisher(),
-        )));
+        dispatcher
+            .subscribe::<ContextEvent, _>(bootstrap::AGENT_ACTOR_SUBSCRIBER, Arc::clone(&actor));
+        dispatcher.subscribe::<LLMRequest, _>(
+            bootstrap::LLM_REQUEST_HANDLER_SUBSCRIBER,
+            LlmRequestHandler::new(Arc::new(dispatcher.publisher()), llm),
+        );
+        dispatcher
+            .subscribe::<ContextEvent, _>(bootstrap::PRINT_OUTPUT_SUBSCRIBER, PrintOutput::new());
+        dispatcher.subscribe::<ToolCallRequest, _>(
+            bootstrap::TOOL_CALL_HANDLER_SUBSCRIBER,
+            ToolCallHandler::new(Arc::new(dispatcher.publisher())),
+        );
 
         Self { dispatcher, tasks }
     }

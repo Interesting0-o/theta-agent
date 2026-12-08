@@ -6,6 +6,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use theta::messaging::{
     AgentStateId, BoxError, Consumer, Event, EventEnvelope, EventId, EventScope, RunId,
+    SubscriberId,
 };
 use theta::runtime::{DeadLetter, DeadLetterQueue, Dispatcher};
 use tokio::sync::Notify;
@@ -82,8 +83,8 @@ async fn pub_sub_fans_out_to_all_subscribers() {
     let dispatcher = Dispatcher::default();
     let first = Arc::new(PingCounter::default());
     let second = Arc::new(PingCounter::default());
-    dispatcher.subscribe(Arc::clone(&first));
-    dispatcher.subscribe(Arc::clone(&second));
+    dispatcher.subscribe(SubscriberId::new("test.first"), Arc::clone(&first));
+    dispatcher.subscribe(SubscriberId::new("test.second"), Arc::clone(&second));
 
     dispatcher
         .publish(EventEnvelope::new(scope(), Ping { value: 1 }))
@@ -106,7 +107,10 @@ async fn pub_sub_fans_out_to_all_subscribers() {
 async fn publisher_handle_publishes_to_the_same_bus() {
     let dispatcher = Dispatcher::default();
     let counter = Arc::new(PingCounter::default());
-    dispatcher.subscribe(Arc::clone(&counter));
+    dispatcher.subscribe(
+        SubscriberId::new("test.publisher_counter"),
+        Arc::clone(&counter),
+    );
 
     let publisher = dispatcher.publisher();
     publisher
@@ -149,8 +153,8 @@ async fn one_consumer_can_subscribe_to_multiple_event_types() {
     let dispatcher = Dispatcher::default();
     let counter = Arc::new(MultiCounter::default());
     let scope = scope();
-    dispatcher.subscribe::<Ping, _>(Arc::clone(&counter));
-    dispatcher.subscribe::<Pong, _>(Arc::clone(&counter));
+    dispatcher.subscribe::<Ping, _>(SubscriberId::new("test.multi.ping"), Arc::clone(&counter));
+    dispatcher.subscribe::<Pong, _>(SubscriberId::new("test.multi.pong"), Arc::clone(&counter));
 
     dispatcher
         .publish(EventEnvelope::new(scope, Ping { value: 1 }))
@@ -172,7 +176,10 @@ async fn subscription_preserves_event_order() {
     let dispatcher = Dispatcher::default();
     let counter = Arc::new(PingCounter::default());
     let scope = scope();
-    dispatcher.subscribe(Arc::clone(&counter));
+    dispatcher.subscribe(
+        SubscriberId::new("test.order_counter"),
+        Arc::clone(&counter),
+    );
 
     for value in 1..=5 {
         dispatcher
@@ -193,8 +200,8 @@ async fn slow_subscriber_does_not_block_other_subscribers() {
     let fast = Arc::new(PingCounter::default());
     let scope = scope();
 
-    dispatcher.subscribe(Arc::clone(&slow));
-    dispatcher.subscribe(Arc::clone(&fast));
+    dispatcher.subscribe(SubscriberId::new("test.slow"), Arc::clone(&slow));
+    dispatcher.subscribe(SubscriberId::new("test.fast"), Arc::clone(&fast));
 
     for value in 0..5 {
         dispatcher
@@ -222,7 +229,7 @@ async fn slow_subscriber_does_not_block_other_subscribers() {
 #[tokio::test]
 async fn failed_consumption_goes_to_dead_letter_queue() {
     let dispatcher = Dispatcher::default();
-    dispatcher.subscribe(PingFailer);
+    dispatcher.subscribe(SubscriberId::new("test.ping_failer"), PingFailer);
 
     dispatcher
         .publish(EventEnvelope::new(scope(), Ping { value: 7 }))
@@ -233,7 +240,7 @@ async fn failed_consumption_goes_to_dead_letter_queue() {
     let letters = dispatcher.dead_letters().drain();
     assert_eq!(letters.len(), 1);
     assert_eq!(letters[0].event_name, std::any::type_name::<Ping>());
-    assert_eq!(letters[0].consumer, std::any::type_name::<PingFailer>());
+    assert_eq!(letters[0].subscriber, SubscriberId::new("test.ping_failer"));
     assert_eq!(letters[0].error.to_string(), "boom");
     assert_eq!(letters[0].envelope.event_name(), letters[0].event_name);
     assert_eq!(dispatcher.stats().dead_lettered, 1);
@@ -257,7 +264,10 @@ impl Consumer<Pong> for EnvelopeRecorder {
 async fn envelope_metadata_reaches_consumer() {
     let dispatcher = Dispatcher::default();
     let recorder = Arc::new(EnvelopeRecorder::default());
-    dispatcher.subscribe(Arc::clone(&recorder));
+    dispatcher.subscribe(
+        SubscriberId::new("test.envelope_recorder"),
+        Arc::clone(&recorder),
+    );
 
     let parent = AgentStateId::new();
     let scope = scope().with_parent(parent);
@@ -308,7 +318,7 @@ fn dead_letter_queue_is_bounded() {
         queue.push(DeadLetter {
             envelope: Arc::new(EventEnvelope::new(scope(), Ping { value })),
             event_name: std::any::type_name::<Ping>(),
-            consumer: "test",
+            subscriber: SubscriberId::new("test.dead_letter"),
             error: "boom".into(),
         });
     }

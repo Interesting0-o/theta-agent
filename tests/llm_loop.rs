@@ -8,7 +8,7 @@ use theta::application::handlers::llm_request::LlmRequestHandler;
 use theta::application::handlers::tool_call::ToolCallHandler;
 use theta::bootstrap;
 use theta::domain::events::agent::{ContextEvent, LLMRequest, ToolCallRequest, UserInput};
-use theta::messaging::{AgentStateId, EventEnvelope, EventScope, RunId};
+use theta::messaging::{AgentStateId, EventEnvelope, EventScope, RunId, SubscriberId};
 use theta::runtime::Dispatcher;
 use theta::service::llm::LlmService;
 
@@ -24,13 +24,18 @@ async fn second_request_replays_tool_call_and_result_without_loss() {
     ]);
     let llm = LlmService::with_config(llm_config(server.base_url())).unwrap();
 
-    dispatcher.subscribe::<ContextEvent, _>(AgentActor::new(mailbox.clone()));
-    dispatcher.subscribe::<LLMRequest, _>(LlmRequestHandler::new(
-        Arc::new(dispatcher.publisher()),
-        Arc::new(llm),
-    ));
-    dispatcher
-        .subscribe::<ToolCallRequest, _>(ToolCallHandler::new(Arc::new(dispatcher.publisher())));
+    dispatcher.subscribe::<ContextEvent, _>(
+        SubscriberId::new("test.agent_actor"),
+        AgentActor::new(mailbox.clone()),
+    );
+    dispatcher.subscribe::<LLMRequest, _>(
+        SubscriberId::new("test.llm_handler"),
+        LlmRequestHandler::new(Arc::new(dispatcher.publisher()), Arc::new(llm)),
+    );
+    dispatcher.subscribe::<ToolCallRequest, _>(
+        SubscriberId::new("test.tool_handler"),
+        ToolCallHandler::new(Arc::new(dispatcher.publisher())),
+    );
 
     dispatcher
         .publish(EventEnvelope::new(

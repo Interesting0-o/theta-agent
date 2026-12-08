@@ -6,8 +6,19 @@ use std::sync::Arc;
 
 use crate::config::config;
 use crate::infrastructure::in_memory_repo::InMemoryRepository;
+use crate::messaging::SubscriberId;
 use crate::runtime::{Dispatcher, EventPublisher, TaskGroup};
 use crate::service::mailbox::AgentMailbox;
+
+/// Agent 状态机的稳定订阅者标识。
+pub const AGENT_ACTOR_SUBSCRIBER: SubscriberId = SubscriberId::new("theta.agent.actor");
+/// LLM 请求处理器的稳定订阅者标识。
+pub const LLM_REQUEST_HANDLER_SUBSCRIBER: SubscriberId =
+    SubscriberId::new("theta.llm.request_handler");
+/// 工具调用处理器的稳定订阅者标识。
+pub const TOOL_CALL_HANDLER_SUBSCRIBER: SubscriberId = SubscriberId::new("theta.tool.call_handler");
+/// 终端输出处理器的稳定订阅者标识。
+pub const PRINT_OUTPUT_SUBSCRIBER: SubscriberId = SubscriberId::new("theta.output.print");
 
 /// 按全局配置创建事件分发器。
 pub fn dispatcher() -> Dispatcher {

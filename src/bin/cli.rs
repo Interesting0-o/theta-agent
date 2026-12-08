@@ -26,7 +26,7 @@ async fn main() {
     for letter in app.dispatcher().dead_letters().drain() {
         eprintln!(
             "dead letter: event={}, consumer={}, error={}",
-            letter.event_name, letter.consumer, letter.error
+            letter.event_name, letter.subscriber, letter.error
         );
     }
 

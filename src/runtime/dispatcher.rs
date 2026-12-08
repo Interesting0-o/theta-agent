@@ -23,7 +23,7 @@ use std::sync::{Arc, RwLock};
 
 use tokio::sync::{Notify, mpsc};
 
-use crate::messaging::{Consumer, Event, EventEnvelope, EventError, PublishError};
+use crate::messaging::{Consumer, Event, EventEnvelope, EventError, PublishError, SubscriberId};
 
 use super::dead_letter::{DeadLetter, DeadLetterQueue};
 use super::publisher::EventPublisher;
@@ -153,28 +153,28 @@ impl Dispatcher {
     /// 注册一个消费者并启动其专属消费任务。
     ///
     /// 同一事件类型的多个消费者都会收到该事件，彼此独立处理。
-    /// 同一消费者类型可以为多种事件实现 [`Consumer`] 并分别订阅：
+    /// 订阅时必须显式提供稳定 [`SubscriberId`]，不要从消费者类型名推导；
+    /// 同一消费者类型为多种事件分别订阅时，也应为每个订阅提供稳定 ID：
     ///
     /// ```text
-    /// dispatcher.subscribe::<Ping, _>(handler.clone());
-    /// dispatcher.subscribe::<Pong, _>(handler);
+    /// dispatcher.subscribe::<Ping, _>(SubscriberId::new("test.ping"), handler.clone());
+    /// dispatcher.subscribe::<Pong, _>(SubscriberId::new("test.pong"), handler);
     /// ```
-    pub fn subscribe<E, C>(&self, consumer: C) -> &Self
+    pub fn subscribe<E, C>(&self, id: SubscriberId, consumer: C) -> &Self
     where
         E: Event,
         C: Consumer<E>,
     {
-        let name = consumer.name();
         let (tx, rx) = mpsc::channel(self.shared.subscriber_capacity);
         let (delivery_tx, delivery_rx) = mpsc::unbounded_channel();
         let shared = Arc::downgrade(&self.shared);
         self.tasks.spawn(
             "runtime.subscriber",
-            run_subscriber::<E, C>(Arc::new(consumer), rx, shared.clone()),
+            run_subscriber::<E, C>(id, Arc::new(consumer), rx, shared.clone()),
         );
         self.tasks.spawn(
             "runtime.forwarder",
-            run_forwarder(delivery_rx, tx, shared, name),
+            run_forwarder(delivery_rx, tx, shared, id),
         );
 
         let mut subscribers = self
@@ -186,7 +186,7 @@ impl Dispatcher {
             .entry(TypeId::of::<E>())
             .or_default()
             .push(Subscriber {
-                name,
+                id,
                 sender: delivery_tx,
             });
         drop(subscribers);
@@ -282,9 +282,9 @@ async fn run_worker(mut rx: mpsc::Receiver<Arc<EventEnvelope>>, shared: Arc<Shar
                 shared.dead_letter(DeadLetter {
                     envelope: Arc::clone(&event),
                     event_name,
-                    consumer: subscriber.name,
+                    subscriber: subscriber.id,
                     error: Box::new(EventError::SubscriberClosed {
-                        consumer: subscriber.name,
+                        consumer: subscriber.id.as_str(),
                     }),
                 });
                 {

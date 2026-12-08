@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use crate::messaging::{BoxError, EventEnvelope};
+use crate::messaging::{BoxError, EventEnvelope, SubscriberId};
 
 /// 一条死信记录，保存消费失败的事件及原因。
 pub struct DeadLetter {
@@ -9,8 +9,8 @@ pub struct DeadLetter {
     pub envelope: Arc<EventEnvelope>,
     /// 事件类型名，便于在没有具体类型信息时展示。
     pub event_name: &'static str,
-    /// 处理失败的消费者名称。
-    pub consumer: &'static str,
+    /// 处理失败的稳定订阅者标识。
+    pub subscriber: SubscriberId,
     /// 消费者返回的错误或 panic 信息。
     pub error: BoxError,
 }
@@ -19,7 +19,7 @@ impl std::fmt::Debug for DeadLetter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DeadLetter")
             .field("event_name", &self.event_name)
-            .field("consumer", &self.consumer)
+            .field("subscriber", &self.subscriber)
             .field("error", &self.error)
             .finish()
     }

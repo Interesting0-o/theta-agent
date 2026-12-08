@@ -7,7 +7,9 @@ use theta::domain::conversation::{ToolCall, ToolCallBatch, ToolResultStatus};
 use theta::domain::events::agent::{
     ContextEvent, ToolCallFailed, ToolCallRequest, ToolCallResponse,
 };
-use theta::messaging::{AgentStateId, BoxError, Consumer, EventEnvelope, EventScope, RunId};
+use theta::messaging::{
+    AgentStateId, BoxError, Consumer, EventEnvelope, EventScope, RunId, SubscriberId,
+};
 use theta::runtime::Dispatcher;
 
 fn tool_call(id: &str) -> ToolCall {
@@ -61,13 +63,17 @@ impl Consumer<ContextEvent> for ResultRecorder {
 async fn tool_failure_is_published_as_per_call_result() {
     let dispatcher = Dispatcher::default();
     let recorder = Arc::new(ResultRecorder::default());
-    dispatcher.subscribe::<ContextEvent, _>(Arc::clone(&recorder));
-    dispatcher.subscribe::<ToolCallRequest, _>(ToolCallHandler::with_executor(
-        Arc::new(dispatcher.publisher()),
-        Arc::new(FailingExecutor {
-            message: "disk full".to_string(),
-        }),
-    ));
+    dispatcher
+        .subscribe::<ContextEvent, _>(SubscriberId::new("test.recorder"), Arc::clone(&recorder));
+    dispatcher.subscribe::<ToolCallRequest, _>(
+        SubscriberId::new("test.tool_handler"),
+        ToolCallHandler::with_executor(
+            Arc::new(dispatcher.publisher()),
+            Arc::new(FailingExecutor {
+                message: "disk full".to_string(),
+            }),
+        ),
+    );
 
     let scope = EventScope::new(AgentStateId::new(), RunId::new());
     let request = EventEnvelope::new(
@@ -114,11 +120,12 @@ async fn mixed_tool_calls_publish_one_result_per_call() {
 
     let dispatcher = Dispatcher::default();
     let recorder = Arc::new(ResultRecorder::default());
-    dispatcher.subscribe::<ContextEvent, _>(Arc::clone(&recorder));
-    dispatcher.subscribe::<ToolCallRequest, _>(ToolCallHandler::with_executor(
-        Arc::new(dispatcher.publisher()),
-        Arc::new(PartialExecutor),
-    ));
+    dispatcher
+        .subscribe::<ContextEvent, _>(SubscriberId::new("test.recorder"), Arc::clone(&recorder));
+    dispatcher.subscribe::<ToolCallRequest, _>(
+        SubscriberId::new("test.tool_handler"),
+        ToolCallHandler::with_executor(Arc::new(dispatcher.publisher()), Arc::new(PartialExecutor)),
+    );
 
     dispatcher
         .publish(EventEnvelope::new(
@@ -155,11 +162,12 @@ async fn successful_tool_call_is_published_as_response() {
 
     let dispatcher = Dispatcher::default();
     let recorder = Arc::new(ResultRecorder::default());
-    dispatcher.subscribe::<ContextEvent, _>(Arc::clone(&recorder));
-    dispatcher.subscribe::<ToolCallRequest, _>(ToolCallHandler::with_executor(
-        Arc::new(dispatcher.publisher()),
-        Arc::new(EchoExecutor),
-    ));
+    dispatcher
+        .subscribe::<ContextEvent, _>(SubscriberId::new("test.recorder"), Arc::clone(&recorder));
+    dispatcher.subscribe::<ToolCallRequest, _>(
+        SubscriberId::new("test.tool_handler"),
+        ToolCallHandler::with_executor(Arc::new(dispatcher.publisher()), Arc::new(EchoExecutor)),
+    );
 
     dispatcher
         .publish(EventEnvelope::new(

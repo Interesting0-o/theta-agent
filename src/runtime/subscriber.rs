@@ -6,7 +6,7 @@ use std::sync::{Arc, Weak};
 
 use tokio::sync::mpsc;
 
-use crate::messaging::{Consumer, Event, EventEnvelope, EventError};
+use crate::messaging::{Consumer, Event, EventEnvelope, EventError, SubscriberId};
 
 use super::dead_letter::DeadLetter;
 use super::dispatcher::Shared;
@@ -14,7 +14,7 @@ use super::dispatcher::Shared;
 /// 注册表中的订阅者句柄，worker 通过它把事件投递给对应的消费任务。
 #[derive(Clone)]
 pub(crate) struct Subscriber {
-    pub(crate) name: &'static str,
+    pub(crate) id: SubscriberId,
     /// 无界投递队列：worker 只做同步入队，不会等待慢订阅者。
     pub(crate) sender: mpsc::UnboundedSender<Arc<EventEnvelope>>,
 }
@@ -27,7 +27,7 @@ pub(crate) async fn run_forwarder(
     mut rx: mpsc::UnboundedReceiver<Arc<EventEnvelope>>,
     sender: mpsc::Sender<Arc<EventEnvelope>>,
     shared: Weak<Shared>,
-    consumer: &'static str,
+    subscriber: SubscriberId,
 ) {
     while let Some(envelope) = rx.recv().await {
         if let Err(error) = sender.send(envelope).await {
@@ -37,8 +37,10 @@ pub(crate) async fn run_forwarder(
                 shared.dead_letter(DeadLetter {
                     envelope,
                     event_name,
-                    consumer,
-                    error: Box::new(EventError::SubscriberClosed { consumer }),
+                    subscriber,
+                    error: Box::new(EventError::SubscriberClosed {
+                        consumer: subscriber.as_str(),
+                    }),
                 });
                 shared.finish_pending();
             }
@@ -59,6 +61,7 @@ pub(crate) async fn run_forwarder(
 /// 这里持有 `Weak<Shared>` 而不是 `Arc`，避免
 /// `Shared -> 注册表 -> Sender -> 订阅任务 -> Shared` 形成引用环。
 pub(crate) async fn run_subscriber<E, C>(
+    subscriber: SubscriberId,
     consumer: Arc<C>,
     mut rx: mpsc::Receiver<Arc<EventEnvelope>>,
     shared: Weak<Shared>,
@@ -66,7 +69,6 @@ pub(crate) async fn run_subscriber<E, C>(
     E: Event,
     C: Consumer<E>,
 {
-    let consumer_name = consumer.name();
     let expected = std::any::type_name::<E>();
 
     while let Some(envelope) = rx.recv().await {
@@ -85,7 +87,7 @@ pub(crate) async fn run_subscriber<E, C>(
             shared.dead_letter(DeadLetter {
                 envelope,
                 event_name,
-                consumer: consumer_name,
+                subscriber,
                 error: Box::new(EventError::EventTypeMismatch {
                     expected,
                     actual: event_name,
@@ -110,7 +112,7 @@ pub(crate) async fn run_subscriber<E, C>(
                 shared.dead_letter(DeadLetter {
                     envelope,
                     event_name,
-                    consumer: consumer_name,
+                    subscriber,
                     error,
                 });
             }
@@ -118,7 +120,7 @@ pub(crate) async fn run_subscriber<E, C>(
                 shared.dead_letter(DeadLetter {
                     envelope,
                     event_name,
-                    consumer: consumer_name,
+                    subscriber,
                     error: Box::new(error),
                 });
             }

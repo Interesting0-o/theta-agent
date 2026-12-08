@@ -10,7 +10,9 @@ use theta::domain::conversation::{
     ToolResultStatus,
 };
 use theta::domain::events::agent::{ContextEvent, LLMFailed, LLMRequest};
-use theta::messaging::{AgentStateId, BoxError, Consumer, EventEnvelope, EventScope, RunId};
+use theta::messaging::{
+    AgentStateId, BoxError, Consumer, EventEnvelope, EventScope, RunId, SubscriberId,
+};
 use theta::runtime::Dispatcher;
 use theta::service::llm::LlmService;
 
@@ -40,14 +42,15 @@ impl Consumer<ContextEvent> for CompletionRecorder {
 async fn llm_request_handler_publishes_completed_event_without_history() {
     let dispatcher = Dispatcher::default();
     let recorder = Arc::new(CompletionRecorder::default());
-    dispatcher.subscribe::<ContextEvent, _>(Arc::clone(&recorder));
+    dispatcher
+        .subscribe::<ContextEvent, _>(SubscriberId::new("test.recorder"), Arc::clone(&recorder));
 
     let server = MockServer::start(vec![text_response("hello from mock")]);
     let llm = LlmService::with_config(llm_config(server.base_url())).unwrap();
-    dispatcher.subscribe::<LLMRequest, _>(LlmRequestHandler::new(
-        Arc::new(dispatcher.publisher()),
-        Arc::new(llm),
-    ));
+    dispatcher.subscribe::<LLMRequest, _>(
+        SubscriberId::new("test.llm_handler"),
+        LlmRequestHandler::new(Arc::new(dispatcher.publisher()), Arc::new(llm)),
+    );
 
     let scope = EventScope::new(AgentStateId::new(), RunId::new());
     let request = EventEnvelope::new(
@@ -106,13 +109,14 @@ impl Consumer<ContextEvent> for FailureRecorder {
 async fn llm_request_handler_publishes_failure_instead_of_dead_lettering() {
     let dispatcher = Dispatcher::default();
     let recorder = Arc::new(FailureRecorder::default());
-    dispatcher.subscribe::<ContextEvent, _>(Arc::clone(&recorder));
+    dispatcher
+        .subscribe::<ContextEvent, _>(SubscriberId::new("test.recorder"), Arc::clone(&recorder));
 
     let llm = LlmService::with_config(llm_config("http://127.0.0.1:1/v1")).unwrap();
-    dispatcher.subscribe::<LLMRequest, _>(LlmRequestHandler::new(
-        Arc::new(dispatcher.publisher()),
-        Arc::new(llm),
-    ));
+    dispatcher.subscribe::<LLMRequest, _>(
+        SubscriberId::new("test.llm_handler"),
+        LlmRequestHandler::new(Arc::new(dispatcher.publisher()), Arc::new(llm)),
+    );
 
     let scope = EventScope::new(AgentStateId::new(), RunId::new());
     let request = EventEnvelope::new(
@@ -158,12 +162,13 @@ impl ChatModel for FakeChatModel {
 async fn llm_request_handler_depends_on_chat_model_contract() {
     let dispatcher = Dispatcher::default();
     let recorder = Arc::new(CompletionRecorder::default());
-    dispatcher.subscribe::<ContextEvent, _>(Arc::clone(&recorder));
+    dispatcher
+        .subscribe::<ContextEvent, _>(SubscriberId::new("test.recorder"), Arc::clone(&recorder));
 
-    dispatcher.subscribe::<LLMRequest, _>(LlmRequestHandler::new(
-        Arc::new(dispatcher.publisher()),
-        Arc::new(FakeChatModel),
-    ));
+    dispatcher.subscribe::<LLMRequest, _>(
+        SubscriberId::new("test.llm_handler"),
+        LlmRequestHandler::new(Arc::new(dispatcher.publisher()), Arc::new(FakeChatModel)),
+    );
 
     let scope = EventScope::new(AgentStateId::new(), RunId::new());
     let request = EventEnvelope::new(

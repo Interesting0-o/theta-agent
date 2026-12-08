@@ -12,7 +12,9 @@ use theta::domain::conversation::{
 use theta::domain::events::agent::{
     ContextEvent, LLMCompleted, LLMFailed, LLMRequest, ToolCallFailed, ToolCallRequest, UserInput,
 };
-use theta::messaging::{AgentStateId, BoxError, Consumer, EventEnvelope, EventScope, RunId};
+use theta::messaging::{
+    AgentStateId, BoxError, Consumer, EventEnvelope, EventScope, RunId, SubscriberId,
+};
 use theta::runtime::{Dispatcher, EventPublisher};
 
 fn tool_call(id: &str) -> ToolCall {
@@ -109,8 +111,14 @@ async fn user_input_updates_state_and_publishes_llm_request() {
     let mailbox = bootstrap::in_memory_mailbox(dispatcher.publisher());
     let recorder = Arc::new(RequestRecorder::default());
 
-    dispatcher.subscribe::<LLMRequest, _>(Arc::clone(&recorder));
-    dispatcher.subscribe::<ContextEvent, _>(AgentActor::new(mailbox.clone()));
+    dispatcher.subscribe::<LLMRequest, _>(
+        SubscriberId::new("test.recorder.llm"),
+        Arc::clone(&recorder),
+    );
+    dispatcher.subscribe::<ContextEvent, _>(
+        SubscriberId::new("test.agent_actor"),
+        AgentActor::new(mailbox.clone()),
+    );
 
     let scope = EventScope::new(AgentStateId::new(), RunId::new());
     let input = EventEnvelope::new(
@@ -146,8 +154,14 @@ async fn second_input_appends_to_existing_state() {
     let mailbox = bootstrap::in_memory_mailbox(dispatcher.publisher());
     let recorder = Arc::new(RequestRecorder::default());
 
-    dispatcher.subscribe::<LLMRequest, _>(Arc::clone(&recorder));
-    dispatcher.subscribe::<ContextEvent, _>(AgentActor::new(mailbox.clone()));
+    dispatcher.subscribe::<LLMRequest, _>(
+        SubscriberId::new("test.recorder.llm"),
+        Arc::clone(&recorder),
+    );
+    dispatcher.subscribe::<ContextEvent, _>(
+        SubscriberId::new("test.agent_actor"),
+        AgentActor::new(mailbox.clone()),
+    );
 
     let scope = EventScope::new(AgentStateId::new(), RunId::new());
     for input in ["first", "second"] {
@@ -183,8 +197,14 @@ async fn empty_llm_response_does_not_append_message_or_request_llm() {
 
     mailbox.create_state(scope.state_id).await.unwrap();
 
-    dispatcher.subscribe::<LLMRequest, _>(Arc::clone(&recorder));
-    dispatcher.subscribe::<ContextEvent, _>(AgentActor::new(mailbox.clone()));
+    dispatcher.subscribe::<LLMRequest, _>(
+        SubscriberId::new("test.recorder.llm"),
+        Arc::clone(&recorder),
+    );
+    dispatcher.subscribe::<ContextEvent, _>(
+        SubscriberId::new("test.agent_actor"),
+        AgentActor::new(mailbox.clone()),
+    );
 
     dispatcher
         .publish(EventEnvelope::new(
@@ -215,8 +235,14 @@ async fn llm_completed_with_tool_calls_persists_message_then_publishes_request()
 
     mailbox.create_state(scope.state_id).await.unwrap();
 
-    dispatcher.subscribe::<ToolCallRequest, _>(Arc::clone(&recorder));
-    dispatcher.subscribe::<ContextEvent, _>(AgentActor::new(mailbox.clone()));
+    dispatcher.subscribe::<ToolCallRequest, _>(
+        SubscriberId::new("test.recorder.tool"),
+        Arc::clone(&recorder),
+    );
+    dispatcher.subscribe::<ContextEvent, _>(
+        SubscriberId::new("test.agent_actor"),
+        AgentActor::new(mailbox.clone()),
+    );
 
     dispatcher
         .publish(EventEnvelope::new(
@@ -255,10 +281,13 @@ async fn tool_call_loop_appends_results_before_next_llm_request() {
         calls: AtomicUsize::new(0),
     });
 
-    dispatcher.subscribe::<ContextEvent, _>(Arc::clone(&actor));
-    dispatcher.subscribe::<LLMRequest, _>(Arc::clone(&llm));
     dispatcher
-        .subscribe::<ToolCallRequest, _>(ToolCallHandler::new(Arc::new(dispatcher.publisher())));
+        .subscribe::<ContextEvent, _>(SubscriberId::new("test.agent_actor"), Arc::clone(&actor));
+    dispatcher.subscribe::<LLMRequest, _>(SubscriberId::new("test.llm"), Arc::clone(&llm));
+    dispatcher.subscribe::<ToolCallRequest, _>(
+        SubscriberId::new("test.tool_handler"),
+        ToolCallHandler::new(Arc::new(dispatcher.publisher())),
+    );
 
     dispatcher
         .publish(EventEnvelope::new(
@@ -295,7 +324,8 @@ async fn concurrent_agent_events_are_serialized_by_mailbox() {
     let scope = EventScope::new(AgentStateId::new(), RunId::new());
     let actor = Arc::new(AgentActor::new(mailbox.clone()));
 
-    dispatcher.subscribe::<ContextEvent, _>(Arc::clone(&actor));
+    dispatcher
+        .subscribe::<ContextEvent, _>(SubscriberId::new("test.agent_actor"), Arc::clone(&actor));
 
     mailbox.create_state(scope.state_id).await.unwrap();
 
@@ -336,8 +366,14 @@ async fn tool_failure_becomes_observation_before_next_llm_request() {
 
     mailbox.create_state(scope.state_id).await.unwrap();
 
-    dispatcher.subscribe::<LLMRequest, _>(Arc::clone(&recorder));
-    dispatcher.subscribe::<ContextEvent, _>(AgentActor::new(mailbox.clone()));
+    dispatcher.subscribe::<LLMRequest, _>(
+        SubscriberId::new("test.recorder.llm"),
+        Arc::clone(&recorder),
+    );
+    dispatcher.subscribe::<ContextEvent, _>(
+        SubscriberId::new("test.agent_actor"),
+        AgentActor::new(mailbox.clone()),
+    );
 
     dispatcher
         .publish(EventEnvelope::new(
@@ -387,8 +423,14 @@ async fn llm_failure_is_received_without_mutating_or_retrying() {
 
     mailbox.create_state(scope.state_id).await.unwrap();
 
-    dispatcher.subscribe::<LLMRequest, _>(Arc::clone(&recorder));
-    dispatcher.subscribe::<ContextEvent, _>(AgentActor::new(mailbox.clone()));
+    dispatcher.subscribe::<LLMRequest, _>(
+        SubscriberId::new("test.recorder.llm"),
+        Arc::clone(&recorder),
+    );
+    dispatcher.subscribe::<ContextEvent, _>(
+        SubscriberId::new("test.agent_actor"),
+        AgentActor::new(mailbox.clone()),
+    );
 
     dispatcher
         .publish(EventEnvelope::new(
