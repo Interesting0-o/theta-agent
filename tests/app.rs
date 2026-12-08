@@ -12,7 +12,11 @@ use theta::service::llm::LlmService;
 
 struct Ping;
 
-impl Event for Ping {}
+impl Event for Ping {
+    fn event_name(&self) -> &'static str {
+        "theta.test.ping.v1"
+    }
+}
 
 struct VecProducer {
     events: std::vec::IntoIter<Arc<EventEnvelope>>,

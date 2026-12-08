@@ -137,20 +137,25 @@ impl std::fmt::Debug for EventEnvelope {
 
 /// 所有事件的基类。
 ///
-/// 下游只需为空实现即可声明一个新事件类型：
+/// 每个事件必须显式提供稳定、带版本的事件名：
 ///
 /// ```text
 /// struct OrderCreated { id: u64 }
-/// impl Event for OrderCreated {}
+/// impl Event for OrderCreated {
+///     fn event_name(&self) -> &'static str {
+///         "theta.order.created.v1"
+///     }
+/// }
 /// ```
 ///
 /// `Any` 让分发器可以把 `Arc<dyn Event>` downcast 回具体类型；
 /// `event_name` 与 `event_type_id` 用于日志、死信记录和 O(1) 路由。
 pub trait Event: Any + Send + Sync + 'static {
-    /// 事件名称，默认使用具体类型的完整路径。
-    fn event_name(&self) -> &'static str {
-        std::any::type_name::<Self>()
-    }
+    /// 稳定、带版本的事件名，例如 `theta.agent.user_input.v1`。
+    ///
+    /// 该名称会进入死信、日志以及后续的事件日志/outbox，不能依赖
+    /// `std::any::type_name`。
+    fn event_name(&self) -> &'static str;
 
     /// 事件类型 ID，分发器用它查找订阅者。
     fn event_type_id(&self) -> TypeId {

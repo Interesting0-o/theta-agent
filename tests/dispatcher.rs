@@ -16,12 +16,20 @@ struct Ping {
     value: u32,
 }
 
-impl Event for Ping {}
+impl Event for Ping {
+    fn event_name(&self) -> &'static str {
+        "theta.test.ping.v1"
+    }
+}
 
 #[derive(Debug)]
 struct Pong;
 
-impl Event for Pong {}
+impl Event for Pong {
+    fn event_name(&self) -> &'static str {
+        "theta.test.pong.v1"
+    }
+}
 
 fn scope() -> EventScope {
     EventScope::new(AgentStateId::new(), RunId::new())
@@ -239,7 +247,7 @@ async fn failed_consumption_goes_to_dead_letter_queue() {
 
     let letters = dispatcher.dead_letters().drain();
     assert_eq!(letters.len(), 1);
-    assert_eq!(letters[0].event_name, std::any::type_name::<Ping>());
+    assert_eq!(letters[0].event_name, "theta.test.ping.v1");
     assert_eq!(letters[0].subscriber, SubscriberId::new("test.ping_failer"));
     assert_eq!(letters[0].error.to_string(), "boom");
     assert_eq!(letters[0].envelope.event_name(), letters[0].event_name);
