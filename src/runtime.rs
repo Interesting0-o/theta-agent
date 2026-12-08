@@ -4,6 +4,7 @@
 
 pub mod dead_letter;
 pub mod dispatcher;
+pub mod idempotent;
 pub mod publisher;
 pub mod stats;
 pub mod subscriber;
@@ -11,6 +12,7 @@ pub mod task_group;
 
 pub use dead_letter::{DeadLetter, DeadLetterQueue};
 pub use dispatcher::Dispatcher;
+pub use idempotent::IdempotentConsumer;
 pub use publisher::EventPublisher;
 pub use stats::DispatchStats;
 pub use task_group::{TaskGroup, TaskGroupReport, TaskPanic};

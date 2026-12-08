@@ -518,6 +518,8 @@ Actor 收到事件
 - CAS 失败不能拿同一个 expected version 盲目重试。
 - `SQLITE_BUSY`（5 / 261 / 517 / 773）才做退避重试。
 - 事务提交时，状态、事件、outbox 必须同时可见。
+- `agent_events` 与 `event_outbox` 共用同一 per-state `sequence` 空间；不为 outbox 单独维护序号。
+- `agent_events` 与 `event_outbox` 都需保留完整 `EventScope`（`state_id`、`parent_state_id`、`run_id`）以及 `correlation_id`、`causation_id`；不能只留在内存信封里。
 
 ### 5.5 Outbox 与幂等【设计约束】
 
@@ -533,7 +535,17 @@ SELECT ... FROM event_outbox WHERE published_at_ms IS NULL ORDER BY rowid LIMIT 
 - 先 mark 后发布 → 崩溃会丢事件。
 - 事件总线是 at-least-once，不提供 exactly-once。
 - 消费者使用 `processed_messages` 去重。
+- `subscriber_id` 必须显式、稳定、集中登记；禁止从 `type_name` 推导，否则重构会改变去重命名空间。
+- outbox 记录必须自包含发布元数据（`correlation_id`、`causation_id`、`run_id`、`parent_state_id` 等），不能只存 `event_id` 后回查 `agent_events`；effect 请求不一定进入事件日志。
 - `tool_executions` 的 `(state_id, call_id)` 是工具副作用的幂等键。
+- `processed_messages` 不能用简单 TTL。必须满足：
+
+  ```text
+  processed 去重证据保留期
+      >= 事件可能再次到达该 Subscriber 的最长时间
+  ```
+
+  该时间取以下来源的最大值：未发布或待重试的 outbox、已发布但可能重复投递的 outbox、死信重放、手工事件日志回放、消费者崩溃恢复、任何备份恢复或审计重放入口。只有这些来源都已被裁剪后，才允许清理对应去重证据。
 
 ### 5.6 当前 `Dispatcher` 的结构性约束【本地核实】
 

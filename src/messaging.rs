@@ -5,6 +5,7 @@
 pub mod consumer;
 pub mod event;
 pub mod id;
+pub mod processed;
 pub mod producer;
 pub mod publisher;
 pub mod record;
@@ -13,6 +14,7 @@ pub mod subscriber;
 pub use consumer::Consumer;
 pub use event::{BoxError, Event, EventEnvelope, EventError, EventScope};
 pub use id::{AgentStateId, EventId, RunId};
+pub use processed::ProcessedMessages;
 pub use producer::Producer;
 pub use publisher::{PublishError, Publisher};
 pub use record::{CodecError, EventRecord, EventRegistry};
