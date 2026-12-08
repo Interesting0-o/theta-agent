@@ -24,9 +24,9 @@
 | D10 | 审批策略细则 | P1 | 已决：候选表 + 三条补充 | 安全、CLI、非交互模式 |
 | D11 | LLM 协议层：自研 vs genai | P0 | 已决：genai 0.7.6 + 薄隔离 | `Cargo.toml`、`service/llm.rs`、配置文档 |
 | D12 | 会话/事件模型：自研 IR vs genai 抽象 | P0 | 已决：D13 部分反转，当前自有 IR | `domain/agent`、`application/`、`tests` |
-| D13 | 领域会话 IR：genai 类型 vs 自有 IR | P0 | 已决：自有会话 IR，genai 仅作适配器 | `domain`、`service/llm`、`infrastructure/genai`、事件与持久化 |
+| D13 | 领域会话 IR：genai 类型 vs 自有 IR | P0 | 已决：自有会话 IR，genai 仅作适配器 | `domain`、`service/llm`、`infrastructure/genai_adapter`、`genai_mapping`、事件与持久化 |
 | D14 | 会话 IR 角色分型 | P0 | 已决：角色分型 IR 已落地 | `domain/conversation`、validator、genai 映射、测试 |
-| D15 | conversation 作为 LLM 上下文 ACL | P0 | 已决：ACL 与契约归 conversation；细项待定 | `domain/conversation`、`service/llm`、`infrastructure/genai`、事件与状态 |
+| D15 | conversation 作为 LLM 上下文 ACL | P0 | 已决：ACL 与契约归 conversation；细项待定 | `domain/conversation`、`service/llm`、`infrastructure/genai_adapter`、`genai_mapping`、事件与状态 |
 
 优先级含义：
 
@@ -470,7 +470,7 @@ D3（Checkpoint 范围）
 
 - 日期：2026-12-01
 - 状态：accepted（已落地，2026-12-02）
-- 决定：在 domain 定义自己的会话消息、工具调用和工具结果 IR；`LlmService` 继续持有 genai `Client`，但在 domain 类型与 genai 类型之间转换；`infrastructure/genai` 成为全项目唯一 import `genai::chat` 的地方；状态、事件和 `ContextValidator` 使用 domain 类型。
+- 决定：在 domain 定义自己的会话消息、工具调用和工具结果 IR；`LlmService` 继续持有 genai `Client`，但在 domain 类型与 genai 类型之间转换；`infrastructure/genai_mapping` 成为全项目唯一 import `genai::chat` 的地方；状态、事件和 `ContextValidator` 使用 domain 类型。
 - 理由：
   - genai 的 `ChatRequest` / `ChatResponse` 是厂商字段并集，不是领域模型：`previous_response_id` / `store`、`ToolCall.thought_signatures`、`ToolResponse.fn_name`、`reasoning_content`、`ContentPart::Custom` / `Binary`、`model_iden`、`usage`、`captured_raw_body`、`response_id` 等字段都服务于适配器输入/输出。
   - 当前 `AgentState.context: Vec<ChatMessage>` 把 genai 扩散到事件、AgentActor、ContextValidator；事件系统只是放大器，不是根因。
@@ -482,7 +482,7 @@ D3（Checkpoint 范围）
 - 边界：
   - `domain/conversation`（或等价模块）：`Message`、`Role`、`ContentPart`、`ToolCall`、`ToolResult`；`provider_meta` 用 opaque 结构承载厂商私有字段。
   - `service/llm`：输入/输出使用 domain 类型，内部仍使用 genai。
-  - `infrastructure/genai`：唯一引用 `genai::chat` 的模块，负责 `to_genai` / `from_genai`。
+  - `infrastructure/genai_mapping`：唯一引用 `genai::chat` 的模块，负责 `to_genai` / `from_genai`。
   - 事件：携带 domain 类型，不再直接携带 `ChatRequest` / `ChatResponse` / `ToolCall` / `ToolResponse`。
   - `ContextValidator`：基于 domain 类型校验工具配对和未完成事务。
 - 触发条件（任一满足即先做 D13）：
@@ -490,15 +490,16 @@ D3（Checkpoint 范围）
   - 需要替换 genai 或接入非 genai provider；
   - 需要持久化 provider-specific replay 字段；
   - 工具失败/超时/审批拒绝需要一等语义。
-- 当前优先级：已完成；domain IR 位于 `src/domain/conversation.rs`，映射位于 `src/infrastructure/genai.rs`，并增加了 domain 边界测试。
+- 当前优先级：已完成；domain IR 位于 `src/domain/conversation.rs`，映射位于 `src/infrastructure/genai_mapping.rs`，并增加了 domain 边界测试。
 - 风险与兜底：
   - 映射面比 `thought_signatures` 大：reasoning、custom/binary、message options、usage、stop reason、response id、流式增量都要明确“持久化 / 透传 / 丢弃”。
   - provider 私有字段不要硬塞进 domain 语义，用 opaque `provider_meta` 或 side-table。
   - domain IR 需要稳定的 serde 表示和版本策略。
-  - 加 CI 检查：`src/domain` 中不允许出现 `genai::`。
+  - 加 CI 检查：`src/domain` 与 `src/service` 中不允许出现 `genai::`。
 - 影响：`src/domain/agent/state.rs`、`src/domain/events/agent.rs`、`src/domain/agent/validator.rs`、`src/service/llm.rs`、`src/infrastructure/`、`tests/`、`docs/llm-implementation-status.md`、`docs/runtime-architecture.md`。
-- 实现（2026-12-02）：`domain/conversation.rs` 定义 `Message` / `ContentPart` / `ToolCall` / `ToolResult` / `ChatRequest` / `ChatResponse` 等类型；`infrastructure/genai.rs` 负责双向映射；`ToolResult.status` 表达成功/失败；domain 边界由 `tests/domain_boundary.rs` 守护。
+- 实现（2026-12-02）：`domain/conversation.rs` 定义 `Message` / `ContentPart` / `ToolCall` / `ToolResult` / `ChatRequest` / `ChatResponse` 等类型；`infrastructure/genai_mapping.rs` 负责双向映射；`ToolResult.status` 表达成功/失败；domain 边界由 `tests/domain_boundary.rs` 守护。
 - 后续：进入 SQLite/checkpoint 前补 IR schema 版本与迁移策略；真实 provider 录制回放仍待补。
+- 调整（2026-12-08）：`ChatModel` 的 genai 传输实现下沉到 `infrastructure/genai_adapter.rs` 的 `GenaiChatModel`；`LlmService` 改为依赖 `Arc<dyn ChatModel>` 的策略装饰器，只负责校验与后续重试/超时策略。
 - 后续（2026-12-02）：D14 将 `Message` / `ContentPart` 进一步替换为角色分型 `Message` / `UserPart` / `AssistantPart`。
 
 ### D14: domain 会话 IR 改为角色分型
@@ -517,7 +518,7 @@ D3（Checkpoint 范围）
   - 保留 provider opaque 入口 `ProviderPart`，但不把厂商私有字段结构化进 domain。
   - 不引入 `ContextCompiler`、`ConversionReport` 或每厂商 Codec；协议差异继续由 genai 承担。
   - `ToolResult.content` 保持字符串；`ToolResultStatus` 表达成功/失败。
-- 影响：`src/domain/conversation.rs`、`src/infrastructure/genai.rs`、`src/domain/agent/validator.rs`、`src/application/agent_actor.rs`、`src/adapters/output/print.rs`、`tests/`。
+- 影响：`src/domain/conversation.rs`、`src/infrastructure/genai_adapter.rs`、`src/infrastructure/genai_mapping.rs`、`src/domain/agent/validator.rs`、`src/application/agent_actor.rs`、`src/adapters/output/print.rs`、`tests/`。
 - 后续：
   - 进入 SQLite/checkpoint 前补 `CONVERSATION_IR_VERSION` 对应的持久化 wrapper、golden fixtures 和迁移入口。
   - 真实 provider 录制回放仍需覆盖 reasoning 顺序、tool result 状态和 provider opaque 内容。
@@ -528,9 +529,9 @@ D3（Checkpoint 范围）
 - 状态：accepted（核心定位、契约与 conversation 内值对象已落地；AgentState 聚合和工具 schema/可见性校验待后续）
 - 决定：
   - `domain::conversation` 是 theta 面向第三方 LLM 上下文的完整 ACL：canonical context、上游契约和不变量都归它所有，不再只是 Shared Kernel 的类型集合。
-  - `conversation` 对外提供稳定的 `ChatModel` 契约与语义化操作；`infrastructure::genai` 是 ACL 内部的 wire translation，只实现契约，不是上游契约。
+  - `conversation` 对外提供稳定的 `ChatModel` 契约与语义化操作；`infrastructure::genai_adapter` 实现传输契约，`infrastructure::genai_mapping` 是 ACL 内部的 wire translation，二者都不是上游契约。
   - 契约形态为 `ChatModel::complete(ChatRequest) -> Result<ChatResponse, ChatModelError>`；流式后续作为独立方法增量加入；`ChatModelError` 不携带 `genai::Error`。
-  - 上游（Agent/Context/Application）不依赖 `genai`、不直接调用 `infrastructure::genai` 的映射函数、不直接操作 `Vec<Message>` 或角色内部 parts。
+  - 上游（Agent/Context/Application）不依赖 `genai`、不直接调用 `infrastructure::genai_mapping` 的映射函数、不直接操作 `Vec<Message>` 或角色内部 parts。
   - 行为归属：
     - conversation：消息与角色不变量、工具调用/结果配对、turn 语义、受校验的事实快照、持久化校验；
     - genai adapter：wire 编解码、provider/model 映射、provider opaque/replay 字段；
@@ -540,14 +541,14 @@ D3（Checkpoint 范围）
   - 目录使用 `conversation.rs` + `conversation/`（不使用 `mod.rs`），内部子模块私有，稳定 API 由门面 re-export。
 - 理由：
   - 多次反复拉扯的根因是“类型在 conversation，行为在 upstream/adapter”，导致 conversation 贫血、上游为抽象付出代价并产生泄漏。
-  - 上游运行稳定需要的是稳定契约，而不是 `infrastructure::genai` 的公开自由函数；当前 6 个公开映射函数实际成了事实端口。
+  - 上游运行稳定需要的是稳定契约，而不是 `infrastructure::genai_mapping` 的公开自由函数；当前 6 个公开映射函数实际成了事实端口。
   - 文档中 conversation 的 Shared Kernel 定位与 genai ACL 定位容易再次摇摆；D15 明确 ACL 面向上游、genai 面向 wire。
 - 备选：
   - 保持现状：conversation 仅存数据，上游继续直接依赖 service/infra。拒绝：契约不可替换、校验可绕过、genai 类型继续泄漏。
   - 把契约拆到独立 `domain/chat` 或根目录 crate。暂不采用：当前规模下会让 ACL 被切成两处；先在 conversation 内部收敛，未来需要时再整体提升为 crate。
   - 恢复旧 `LanguageModel` / `ContextCompiler` / 每厂商 Codec。拒绝：D11/D13/D14 已证明过重。
 - 边界：
-  - `src/domain` 仍不得出现 `genai::`；`genai::chat` 仍只出现在 `infrastructure/genai.rs`。
+  - `src/domain` 仍不得出现 `genai::`；`genai::chat` 仍只出现在 `infrastructure/genai_mapping.rs`。
   - 不新增 `ContextCompiler`、`ConversionReport`、每厂商 Codec、`ItemMeta`。
   - `ChatRequest` 由 Context Engineering 的 `ContextAssembler` 组装；conversation 只提供受校验的事实快照，不承担 token 预算、压缩或记忆注入。
 - 已定（2026-12-05）：
@@ -562,7 +563,7 @@ D3（Checkpoint 范围）
   - `AgentState` 何时从 `Vec<Message>` 切换到 `Conversation`；
   - 工具参数 schema 校验与可见性过滤，依赖 ToolRegistry/ToolRouter 落地。
   - conversation 内的具体剩余项见 [llm-implementation-status.md §4](./llm-implementation-status.md#domain-conversationd15-剩余项)。
-- 影响：`src/domain/conversation.rs`、`src/domain/conversation/`、`src/application/agent_actor.rs`、`src/domain/agent/state.rs`、`src/domain/events/agent.rs`、`src/service/llm.rs`、`src/infrastructure/genai.rs`、`src/app.rs`、`tests/`、`docs/llm-implementation-status.md`、`docs/ddd-analysis.md`。
+- 影响：`src/domain/conversation.rs`、`src/domain/conversation/`、`src/application/agent_actor.rs`、`src/domain/agent/state.rs`、`src/domain/events/agent.rs`、`src/service/llm.rs`、`src/infrastructure/genai_adapter.rs`、`src/infrastructure/genai_mapping.rs`、`src/app.rs`、`tests/`、`docs/llm-implementation-status.md`、`docs/ddd-analysis.md`。
 - 实施（2026-12-05）：
   - 完成 `conversation.rs` + `conversation/` 目录拆分，`ContextValidator` 移入 `conversation/validator.rs`。
   - 新增 `ChatModel` / `ChatModelError`，`LlmService` 实现契约，`LlmRequestHandler` / `App` 依赖 trait object；genai 映射降为 crate 私有。
@@ -570,3 +571,4 @@ D3（Checkpoint 范围）
   - 消息构造和反序列化接入批次校验；`ToolSpec` 与工具列表增加结构不变量。
   - provider 元数据收口为 crate 私有 hints，`ChatModel` 及 canonical 类型是唯一对外契约。
   - `ModelTurn` 增加模型标识；`Usage` 使用非负 `TokenCount`。
+- 调整（2026-12-08）：`ChatModel` 的 genai client/传输实现移到 `infrastructure/genai_adapter.rs` 的 `GenaiChatModel`；`genai_mapping` 仅保留 wire translation，`LlmService` 作为策略装饰器实现契约并负责校验与后续重试/超时策略。

@@ -75,7 +75,7 @@ LLM 节点本身不保存会话历史。它只根据请求中携带的上下文�
 - LLM 调用可以被记录、重放和替换；
 - 会话状态只存在于 Agent Actor 中。
 
-当前实现中，LLM 节点依赖 `LlmService`，由服务直接持有 genai client 并组合上下文校验；会话事实来源是 `domain::conversation` 的自有 IR，`infrastructure/genai` 负责与 genai 类型双向映射，厂商协议、认证和端点仍由 genai 承担，节点保持无状态。LLM 调用失败通过 `LLMFailed` 回传 Agent 和输出适配器；工具执行失败默认作为 per-call `ToolResultStatus::Error` 回到 Agent，`ToolCallFailed` 保留为执行器级失败通道，而不是只进入死信队列。
+当前实现中，LLM 节点依赖 `LlmService`，由服务作为策略装饰器组合上下文校验；genai client 由 `infrastructure/genai_adapter` 的 `GenaiChatModel` 持有并实现 `ChatModel`，`infrastructure/genai_mapping` 负责与 genai 类型双向映射。会话事实来源是 `domain::conversation` 的自有 IR，厂商协议、认证和端点仍由 genai 承担，节点保持无状态。LLM 调用失败通过 `LLMFailed` 回传 Agent 和输出适配器；工具执行失败默认作为 per-call `ToolResultStatus::Error` 回到 Agent，`ToolCallFailed` 保留为执行器级失败通道，而不是只进入死信队列。
 
 ### 2.3 工具分类：普通工具（能力工具）与编排工具
 
@@ -659,11 +659,12 @@ src/domain/
 
 src/service/
   mailbox.rs        # 按 state_id 串行化状态写入
-  llm.rs            # LLM 应用服务
+  llm.rs            # LLM 应用服务：校验与策略装饰器
 
 src/infrastructure/
   in_memory_repo.rs # 状态仓储
-  genai.rs          # domain IR ↔ genai 双向映射
+  genai_adapter.rs  # GenaiChatModel：genai client 与 ChatModel 实现
+  genai_mapping.rs  # domain IR ↔ genai 双向映射
 
 src/application/
   agent_actor.rs    # Agent 状态机与上下文组装

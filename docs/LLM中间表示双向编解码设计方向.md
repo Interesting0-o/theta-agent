@@ -8,7 +8,7 @@
 > 实现状态与待办：[LLM 层实现状态](./llm-implementation-status.md)
 >
 > **状态（2026-12-02）：历史设计，部分方向已由 D13 重新采用。**
-> 本文描述的自研协议 Codec、ContextCompiler 和 ConversionReport 没有按原计划落地。当前实现由 `domain::conversation` 提供自有会话 IR，`infrastructure/genai` 负责域类型与 `genai 0.7.6` 的双向映射，`LlmService` 持有 genai client 并保留 `ContextValidator`。D13 采用自有 IR，但没有恢复本文的完整 `ContextItem` / `ProviderState` / 每厂商 Codec 结构。当前实现请以 [LLM 层实现状态](./llm-implementation-status.md) 和 [D13](./open-decisions.md#d13-领域会话-ir-自有化genai-仅作适配器) 为准。
+> 本文描述的自研协议 Codec、ContextCompiler 和 ConversionReport 没有按原计划落地。当前实现由 `domain::conversation` 提供自有会话 IR，`infrastructure/genai_mapping` 负责域类型与 `genai 0.7.6` 的双向映射，`infrastructure/genai_adapter` 的 `GenaiChatModel` 持有 genai client 并实现 `ChatModel`，`LlmService` 作为策略装饰器保留 `ContextValidator`。D13 采用自有 IR，但没有恢复本文的完整 `ContextItem` / `ProviderState` / 每厂商 Codec 结构。当前实现请以 [LLM 层实现状态](./llm-implementation-status.md) 和 [D13](./open-decisions.md#d13-领域会话-ir-自有化genai-仅作适配器) 为准。
 
 ## 0. 当前实现（2026-12-02）
 
@@ -17,9 +17,11 @@ AgentActor
   -> AgentState.context: Vec<domain::conversation::Message>
   -> domain::conversation::ChatRequest
   -> LlmService（service/llm.rs）
-       - ContextValidator（domain/agent/validator.rs）
-       - infrastructure::genai 双向映射
+       - ContextValidator（domain/conversation/validator.rs）
+       - 超时、重试、限流策略
+  -> infrastructure::genai_adapter（GenaiChatModel）
        - genai client / provider / endpoint
+       - genai_mapping 双向映射
   -> genai（厂商协议、认证、端点、流式）
   -> domain::conversation::ChatResponse
 ```
@@ -29,7 +31,7 @@ AgentActor
 | 原设计 | 当前状态 |
 |---|---|
 | Canonical `ContextItem` IR | 早期删除；D13 重新引入更贴近中立消息模型的 domain IR，但不恢复完整 `ContextItem` 结构 |
-| `LanguageModel` 端口 | 删除；LLM 接入统一由 `LlmService` 承担，domain IR 与 genai 在基础设施层映射 |
+| `LanguageModel` 端口 | 删除；LLM 接入由 `LlmService`（校验/策略）与 `GenaiChatModel`（传输）承担，domain IR 与 genai 在基础设施层映射 |
 | 每厂商手写 Codec | 由 genai adapter 承担；theta 只维护 domain ↔ genai 映射 |
 | 共享 ContextCompiler | 删除；domain IR 保留消息顺序，结构校验留在 `ContextValidator` |
 | Provider Profile 能力表 | genai 内部处理；theta 侧暂不维护 |

@@ -24,7 +24,7 @@ Message {
    - `AgentActor`
    - `ContextValidator`
    - `PrintOutput`
-   - `infrastructure/genai`
+   - `infrastructure/genai_mapping`
    - 测试
 4. 复杂度没有消失，只是从协议适配层扩散到了所有业务节点。
 5. 持久化后，这些非法组合会成为数据库里的事实，schema 版本无法自动修复语义。
@@ -70,7 +70,7 @@ Message::new(Role::Assistant, MessageContent::from_binary(...))
 
 ### 2.2 消费者重复解构
 
-`AgentActor` 需要从响应内容里提取工具调用、推理内容和文本；`PrintOutput` 需要提取文本；`ContextValidator` 需要遍历所有 part 判断工具配对；`infrastructure/genai` 需要把所有 part 再映射回 genai。
+`AgentActor` 需要从响应内容里提取工具调用、推理内容和文本；`PrintOutput` 需要提取文本；`ContextValidator` 需要遍历所有 part 判断工具配对；`infrastructure/genai_mapping` 需要把所有 part 再映射回 genai。
 
 结果是每个节点都写类似：
 
@@ -113,7 +113,7 @@ match message.role
 1. 角色分型，非法组合不可构造。
 2. 常用操作由领域方法提供，消费者不再自己遍历通用 part。
 3. 保留 provider 私有内容和顺序回放能力，但边界明确。
-4. domain 不依赖 genai；`infrastructure/genai` 仍是唯一 `genai::chat` 引用点。
+4. domain 不依赖 genai；`infrastructure/genai_mapping` 仍是唯一 `genai::chat` 引用点。
 5. 可直接序列化为稳定 v1 JSON，为 SQLite 做准备。
 6. 不引入 `ContextCompiler`、`ConversionReport`、每厂商 Codec。
 7. 不为未来没确定的需求提前建模。
@@ -371,7 +371,7 @@ for text in response.message.texts() {
 
 ### 8.4 genai 映射
 
-复杂度集中到 `infrastructure/genai`：
+复杂度集中到 `infrastructure/genai_adapter`（`ChatModel` 传输实现）与 `infrastructure/genai_mapping`（wire 映射）：
 
 - `Message::System/User/Assistant/Tool` 各自映射；
 - `UserPart` / `AssistantPart` 映射到 genai `ContentPart`；
@@ -465,7 +465,7 @@ for text in response.message.texts() {
   - genai adapter 是唯一集中 match part 的地方。
 - 边界测试：
   - `src/domain` 不出现 `genai::`；
-  - `genai::chat` 只出现在 `infrastructure/genai.rs`。
+  - `genai::chat` 只出现在 `infrastructure/genai_mapping.rs`。
 
 ## 13. 实施顺序
 
@@ -502,7 +502,8 @@ for text in response.message.texts() {
 实现落点：
 
 - `src/domain/conversation.rs`：角色分型 `Message`、`SystemMessage`、`UserMessage`、`AssistantMessage`、`ToolMessage`，以及 `UserPart` / `AssistantPart`。
-- `src/infrastructure/genai.rs`：按角色映射，非法角色内容显式返回 `ConversionError::InvalidRoleContent`；`reasoning_content` 归一化为 `AssistantPart::Reasoning` 且不重复追加。
+- `src/infrastructure/genai_mapping.rs`：按角色映射，非法角色内容显式返回 `ConversionError::InvalidRoleContent`；`reasoning_content` 归一化为 `AssistantPart::Reasoning` 且不重复追加。
+- `src/infrastructure/genai_adapter.rs`：`GenaiChatModel` 持有 genai client 并实现 `ChatModel`；`LlmService` 只保留校验与策略（2026-12-08 调整）。
 - `src/domain/agent/validator.rs`：只遍历消息角色和工具 ID，不再遍历通用 content part。
 - `src/application/agent_actor.rs`：直接持久化 `AssistantMessage`，工具调用不再从通用 part 中提取。
 - `src/adapters/output/print.rs`：通过 `AssistantMessage::texts()` 输出。

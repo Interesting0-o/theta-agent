@@ -13,8 +13,8 @@
 - **统一入站事件**：`UserInput`、LLM 完成/失败、工具结果/失败统一为 `ContextEvent`，AgentActor 只保留一个订阅和一条有序事件流。
 - **无状态 LLM 请求处理器**：`LlmRequestHandler` 只消费 `LLMRequest`、通过 `LlmService` 调用模型并发布 `ContextEvent::LLMCompleted`，不保存会话历史。
 - **effect 失败回传**：LLM 失败发布 `LLMFailed`；工具失败默认转成 per-call `ToolResultStatus::Error`，保留 `ToolCallFailed` 作为执行器级失败通道；失败作为结果回到 Agent 和输出适配器，不只进入死信队列。
-- **domain 角色分型 IR**：System/User/Assistant/Tool 各自限定内容类型，工具调用/结果、请求/响应使用 theta 自有类型；genai 只作为厂商适配器，映射集中在 `infrastructure/genai.rs`。
-- **统一 LLM 接入**：`LlmService` 负责配置、上下文校验和模型调用；厂商协议、认证和端点仍由 `genai` 承担。
+- **domain 角色分型 IR**：System/User/Assistant/Tool 各自限定内容类型，工具调用/结果、请求/响应使用 theta 自有类型；genai 只作为厂商适配器，`ChatModel` 传输实现在 `infrastructure/genai_adapter.rs`，wire 映射集中在 `infrastructure/genai_mapping.rs`。
+- **统一 LLM 接入**：`GenaiChatModel` 负责配置和模型调用，`LlmService` 负责上下文校验与调用策略；厂商协议、认证和端点仍由 `genai` 承担。
 - **可拆分的输出适配器**：`PrintOutput` 消费 `ContextEvent`，负责终端输出。
 - **应用生命周期**：`TaskGroup` 统一登记、取消和 join 后台任务；`App` 负责装配、驱动 Producer 与关闭运行时。
 
@@ -25,7 +25,7 @@ Stdin
   -> ContextEvent::UserInput
   -> AgentActor          # 通过 mailbox 串行更新 AgentState，组装上下文
   -> LLMRequest
-  -> LlmRequestHandler   # 通过 LlmService/genai 调用配置的 provider
+  -> LlmRequestHandler   # 通过 LlmService -> GenaiChatModel 调用配置的 provider
   -> ContextEvent::LLMCompleted | ContextEvent::LLMFailed
   -> AgentActor / PrintOutput
 
@@ -71,10 +71,10 @@ src/
   messaging/         # 事件契约、信封、ID、消费者/生产者、发布端口
   domain/            # 会话 IR、具体领域事件、Agent 状态与不变量
   runtime/           # Dispatcher、EventPublisher、TaskGroup、死信与统计
-  service/           # AgentMailbox 状态串行化、LlmService 模型调用
+  service/           # AgentMailbox 状态串行化、LlmService 校验/调用策略
   application/       # AgentActor、LLM/tool 事件处理器
   adapters/          # stdin/stdout 等边缘适配器
-  infrastructure/    # 状态仓储、genai 双向映射
+  infrastructure/    # 状态仓储、GenaiChatModel 与 genai 双向映射
   bootstrap.rs       # 装配层：读配置，构造运行时与服务
   app.rs             # App 生命周期：装配、驱动 Producer、关闭任务
   bin/cli.rs         # CLI 入口

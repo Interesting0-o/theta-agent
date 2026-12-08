@@ -413,7 +413,7 @@ LSP 工具是只读能力工具，`ToolKind=Capability`、`ToolAccess=ReadOnly`�
 |---|---|---|
 | Runtime | `EventEnvelope`（event_id/scope/correlation_id/causation_id/sequence/timestamp/payload）、`Dispatcher`、DLQ、`TaskGroup` | 只投递不理解业务；at-least-once 由持久化层补齐 |
 | Persistence | StateStore、EventStore、Outbox、ProcessedMessages、各账本存储、ArtifactStore | 事务、CAS、迁移、幂等 |
-| Model Gateway | `LlmService`、domain `ChatRequest/ChatResponse` ↔ genai 双向映射 | `infrastructure/genai.rs` 全项目唯一 import genai 处；不持有会话 |
+| Model Gateway | `LlmService`（校验/策略）、`GenaiChatModel`（调用）、domain `ChatRequest/ChatResponse` ↔ genai 双向映射 | genai client 与 `ChatModel` 实现收在 `infrastructure/genai_adapter.rs`；不持有会话 |
 | Interaction | `CliInputService`、`CliOutputService`、ApprovalPrompt、AskUserPrompt | 单所有者 stdin/stdout；非交互默认拒绝 |
 | Platform | Config、Secret、Tracing、Metrics | 不承载业务规则 |
 | Shared Kernel | 角色分型会话 IR（`CONVERSATION_IR_VERSION=1`） | 版本化；domain 禁止出现 `genai::`（CI 守护，`tests/domain_boundary.rs`） |
@@ -530,7 +530,7 @@ MCP（`theta.mcp.*`）：`McpConnected` / `McpDisconnected` / `McpConnectionFail
 | C-03 | `run_worker` 全局队头阻塞与 TypeId 路由退化（D1） | open-decisions D1 vs 代码 `runtime/dispatcher.rs` | 已决（U-4 accepted）：第一版单一 `AgentEvent` 枚举；过滤逻辑重复≥3 处升 topic 路由，多 Agent 时升 Supervisor | decisions-20261204 U-4；与 D5 模型能力实验解耦 |
 | C-04 | `ToolCallHandler` 全有或全无失败策略 | tool-system §15.4 vs 代码 `handlers/tool_call.rs` | 已对齐：per-call 结果（一调用一结果），失败调用生成 Error 结果，其余调用继续执行 | 2026-12-04 已落地 `ToolCallHandler` + 混合成功/失败测试 |
 | C-05 | `AgentState` → `AgentSession` 重命名（DDD-01） | ddd-analysis 附录 D vs 四稿全部使用 `AgentSession` | 视为已决：重构期执行重命名，仓储同步加 version/CAS | 四份建模稿一致采用新名，主线附录 D 的疑问实际已被后续文档回答 |
-| C-06 | 会话 IR：主线建议自有 IR + 角色分型 | ddd-analysis、domain-conversation-ir-typed-draft vs 代码 | **已落地且一致**（D13/D14 accepted）：角色分型 IR + genai 仅作适配器 + `infrastructure/genai.rs` 唯一 import 点 + `tests/domain_boundary.rs` 守护 | 代码与文档在此点无分歧，是重构的地基而非差距 |
+| C-06 | 会话 IR：主线建议自有 IR + 角色分型 | ddd-analysis、domain-conversation-ir-typed-draft vs 代码 | **已落地且一致**（D13/D14 accepted）：角色分型 IR + genai 仅作适配器 + `infrastructure/genai_adapter.rs`/`genai_mapping.rs` + `tests/domain_boundary.rs` 守护 | 代码与文档在此点无分歧，是重构的地基而非差距 |
 
 未在对账表中发现分歧、直接确认有效的主线结论：13 个限界上下文划分与核心域判定（四稿的上下文表与主线 §2.3 同构，Code Intelligence 为新增支撑上下文）；审批与 ask_user 分离；一调用一结果；artifact 引用；outbox 事务模式；AgentGroup/Supervisor/AgentMessage 的方向性设计（multi-agent 稿在主线骨架上做加法而非推翻）。
 
@@ -581,11 +581,11 @@ MCP（`theta.mcp.*`）：`McpConnected` / `McpDisconnected` / `McpConnectionFail
 | 能力 | 位置 |
 |---|---|
 | 角色分型会话 IR（System/User/Assistant/Tool + ToolCall/ToolResult 自有类型 + serde v1 + golden tests） | `src/domain/conversation.rs`、`tests/conversation_ir.rs` |
-| genai 双向映射 + domain 边界守护 | `src/infrastructure/genai.rs`、`tests/domain_boundary.rs` |
+| genai 双向映射、`ChatModel` 传输实现 + domain 边界守护 | `src/infrastructure/genai_mapping.rs`、`src/infrastructure/genai_adapter.rs`、`tests/domain_boundary.rs` |
 | 事件信封（event_id/scope/correlation_id/causation_id/sequence/timestamp） | `src/messaging/event.rs` |
 | 事件总线：TypeId 路由、订阅者隔离队列、背压、flush、统计、有界死信 | `src/runtime/dispatcher.rs` 等 |
 | AgentMailbox 按 state_id 串行化；单写者 AgentActor；统一入站 ContextEvent | `src/service/mailbox.rs`、`src/application/agent_actor.rs` |
-| 无状态 LlmRequestHandler + LlmService（配置/校验/调用）；LLM/工具失败事件回传 | `src/application/handlers/`、`src/service/llm.rs` |
+| 无状态 LlmRequestHandler + LlmService（校验/策略）+ GenaiChatModel（调用）；LLM/工具失败事件回传 | `src/application/handlers/`、`src/service/llm.rs`、`src/infrastructure/genai_adapter.rs` |
 | per-call 工具结果（一调用一结果，混合成功/失败） | `src/application/handlers/tool_call.rs`、`tests/tool_call_handler.rs` |
 | `ToolResultStatus` 6 值（Success/Error/Denied/Cancelled/TimedOut/Unknown） | `src/domain/conversation.rs`、`tests/conversation_ir.rs` |
 | TaskGroup 生命周期、App 装配、stdin/stdout 适配 | `src/runtime/task_group.rs`、`src/app.rs`、`src/adapters/` |

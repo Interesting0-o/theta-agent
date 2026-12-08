@@ -184,7 +184,7 @@ App::shutdown()
 2. 再做持久化与 outbox；
 3. 最后在持久化基础上实现顺序、幂等和事务保证。
 
-[D13](./open-decisions.md) 已落地：`domain::conversation` 是持久化事实来源，genai 类型只存在于 `infrastructure/genai` 映射层。
+[D13](./open-decisions.md) 已落地：`domain::conversation` 是持久化事实来源，genai client 与 `ChatModel` 实现只存在于 `infrastructure/genai_adapter`，wire 类型转换只存在于 `infrastructure/genai_mapping`。
 
 ## 7. 当前结论
 

@@ -1215,7 +1215,7 @@ Load aggregate
 | 边界 | 方案 |
 |---|---|
 | 领域 ↔ 持久化 | 独立 PO；`state_json` 与 domain 类型通过显式映射；`CONVERSATION_IR_VERSION` 版本化 |
-| 领域 ↔ 模型提供商 | `Model Gateway` + `infrastructure/genai` ACL；domain 不出现 `genai::` |
+| 领域 ↔ 模型提供商 | `Model Gateway` + `infrastructure/genai_adapter` / `genai_mapping` ACL；domain 不出现 `genai::` |
 | 领域 ↔ MCP | `Capability Extension` ACL；MCP 工具映射为 `ToolDescriptor`；编排工具不导出 |
 | 领域 ↔ CLI | `adapters/cli` DTO；不把 CLI 参数结构带进 domain |
 | 领域事件 ↔ 集成事件 | 内部分离；集成事件有稳定名称、版本、schema |
@@ -1231,8 +1231,9 @@ Load aggregate
 | `src/application/agent_actor.rs` | Agent Orchestration 应用服务 | 状态转移下沉到聚合；应用层只做编排 |
 | `src/application/handlers/*` | 应用服务 / 流程管理器 | 保留；工具处理器改为 per-call 结果 |
 | `src/service/mailbox.rs` | 应用服务 / UnitOfWork | 从 `service` 移出或明确为应用基础设施；移除对 `runtime::TaskGroup` 的直接依赖 |
-| `src/service/llm.rs` | Model Gateway 应用服务 | 注入配置；保持 ACL；不持有会话 |
-| `src/infrastructure/genai.rs` | Provider ACL | 保留；补齐录制回放与 provider 元数据 sidecar |
+| `src/service/llm.rs` | Model Gateway 应用服务 / 策略装饰器 | 上下文校验、重试/超时；不持有 client 和会话 |
+| `src/infrastructure/genai_adapter.rs` | Provider ACL / `ChatModel` 传输实现 | 持有 genai client，负责模型调用与错误归一化 |
+| `src/infrastructure/genai_mapping.rs` | Provider ACL / wire translation | 保留；补齐录制回放与 provider 元数据 sidecar |
 | `src/infrastructure/in_memory_repo.rs` | Persistence | 升级为带版本/CAS 的仓储；新增 SQLite、事件日志、outbox |
 | `src/runtime/*` | Runtime | 保留；不要塞入业务规则 |
 | `src/adapters/*` | Interaction | 扩展为单所有者 CLI 服务、审批 UI、非交互模式 |
@@ -1413,7 +1414,7 @@ theta 当前的文档模型其实比代码模型更完整。这次分析的重�
 | Collaboration | 仅信封 `parent_state_id` | 无 Supervisor、无路由、无父子生命周期 | P2 |
 | Runtime | `runtime/` + `messaging/` | 基本可用；顺序/幂等/事务仍需持久化补齐 | P0 部分 |
 | Persistence | `in_memory_repo` | 无 SQLite、事件日志、outbox、CAS、幂等表 | P0 |
-| Model Gateway | `service/llm` + `infrastructure/genai` | 方向正确；缺录制回放、流式、provider 元数据 sidecar | P1 |
+| Model Gateway | `service/llm`（策略）+ `infrastructure/genai_adapter`（`ChatModel`）+ `genai_mapping`（wire） | 方向正确；缺录制回放、流式、provider 元数据 sidecar | P1 |
 | Interaction | `adapters/` 基础 stdin/stdout | 无单所有者输入服务、无审批 UI、无非交互模式 | P1 |
 | Platform | `config` + tracing | 缺指标、审计、密钥管理细化 | P2 |
 
